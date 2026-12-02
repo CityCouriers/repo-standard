@@ -58,7 +58,7 @@ Wybrano trzy rodzaje, bo tylko one różnią się czytanym przez ludzi układem;
 
 Kontrakt (sprawdza `.github/standard/templates/template_contract.js`, markery w manifeście):
 
-- frontmatter z `name`, `about` i `labels: needs-triage`; w treści pola `**Refs:**`, `**Rola autora:**`, `**Rola recenzenta`;
+- frontmatter z `name`, `about` i `labels: needs-triage`; wartość zawierająca „: ” musi być w cudzysłowie (inaczej nagłówek nie jest poprawnym YAML i GitHub go nie odczyta); w treści pola `**Refs:**`, `**Rola autora:**`, `**Rola recenzenta`;
 - sekcja `## Triage` z tabelą o nagłówkach `pole | wartość` i wierszami `priorytet`, `ryzyko`, `obszar`; placeholdery `P0-P4`, `T1-T3`, `area:*` to zwykły tekst i nie nadają etykiet, wypełnione wartości muszą być nazwami istniejących etykiet;
 - ostatnia linia to instrukcja podpisu (`Podpis: ...`), czyli NIE ważny podpis: niewypełniony szablon nie jest uznany za podpisany;
 - bez bajtów CR i bez półpauz i pauz poza nazwami podpisów (tylko łącznik „-”);
@@ -69,9 +69,9 @@ node .github/standard/templates/template_contract.js check [--root .]
 node --test "tests/*.test.js"
 ```
 
-`check` zwraca 0 (zgodne), 1 (naruszenia kontraktu) albo 2 (błąd działania: brak katalogu szablonów, nieczytelny plik). Test na renderze (`tests/template-render.test.js`) przepuszcza wyrenderowany szablon (fixture z `POST /markdown`, tryb `gfm`) przez TEN SAM czytnik tabeli „Triage” i listę stron podpisu, których używa bramka audytu z `.github/standard/audit/`, bez kopii i bez atrapy. Dopóki bramki audytu albo manifestu etykiet nie ma w `main`, odpowiednie testy są oczekujące (pominięte z powodem), nie zielone. Odświeżenie fixture po zmianie szablonu: wyrenderuj szablon niewypełniony i wypełniony poleceniem `gh api -X POST markdown -f mode=gfm -f text=@plik` i zapisz wyniki w `tests/fixtures/issue-templates-rendered.json` razem z sumą SHA-256 źródła; test dryfu jest czerwony, gdy suma nie zgadza się z szablonem.
+`check` zwraca 0 (zgodne), 1 (naruszenia kontraktu) albo 2 (błąd działania: brak katalogu szablonów, nieczytelny plik). Test na renderze (`tests/template-render.test.js`) przepuszcza wyrenderowany szablon (fixture z `POST /markdown`, tryb `gfm`) przez TEN SAM czytnik tabeli „Triage” i listę stron podpisu, których używa bramka audytu z `.github/standard/audit/`, bez kopii i bez atrapy. Test nazw etykiet czyta rdzeń `.github/standard/labels/labels-core.json` i lokalny `.github/labels.json`; brak któregokolwiek z tych plików to błąd. Odświeżenie fixture po zmianie szablonu: wyrenderuj szablon niewypełniony i wypełniony poleceniem `gh api -X POST markdown -f mode=gfm -F text=@plik` (`-F` czyta treść pliku, `-f` przekazałoby dosłowny napis) i zapisz wyniki w `tests/fixtures/issue-templates-rendered.json` razem z sumą SHA-256 źródła; test dryfu jest czerwony, gdy suma nie zgadza się z szablonem.
 
-Parametr repozytorium: lista używanych rodzajów szablonów NIE jest jeszcze częścią schematu pliku parametrów; do rozstrzygnięcia w osobnym zgłoszeniu o schemacie i w zgłoszeniu o dystrybucji. Do tego czasu `apply` kopiuje wszystkie rodzaje, a konsument usuwa niepotrzebne ręcznie (seed, `check` nie wymaga ich obecności po pierwszej kopii).
+Parametr repozytorium: lista używanych rodzajów szablonów NIE jest jeszcze częścią schematu pliku parametrów; do rozstrzygnięcia w osobnym zgłoszeniu o schemacie i w zgłoszeniu o dystrybucji. Do tego czasu `apply` kopiuje wszystkie rodzaje i każdy szablon wpisany do manifestu jest wymagany: `check` zgłasza brak pliku także dla rodzaju `seed`, a `apply` odtwarza usunięty szablon. Nie usuwaj szablonów z repozytorium konsumenta.
 
 Tekst do stałego promptu agentów (szablon nie wczytuje się przy zakładaniu zgłoszenia z CLI i konektora): każda sekcja wnosi fakt, decyzję, wymaganie albo dowód; bez rytualnego `N/A`; jedna wartość na wiersz „Triage”; podpis strony jako ostatnia linia treści; sekret wklejony do zgłoszenia uznaj za ujawniony.
 

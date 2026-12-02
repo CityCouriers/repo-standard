@@ -106,7 +106,7 @@
       "path": ".github/standard/templates/template_contract.js",
       "kind": "exact",
       "critical": true,
-      "sha256": "72701b182b196565654f2981d51ad254a137369e33f37130c6da019b11c54cd8"
+      "sha256": "b05260d54dbac7ca8d083b94b5bd07e321b48d0125fdb2f2cb05aca39db1a27e"
     },
     {
       "path": ".github/ISSUE_TEMPLATE/zadanie.md",
@@ -151,7 +151,7 @@
         "**Rola recenzenta",
         "Podpis:"
       ],
-      "sha256": "64cb5884a872760ecf0b7efa301eee33aafaccc4d792e928107c86ff20cac082"
+      "sha256": "9022014bf455f37190a537eee2b791be5afbd795773d73806f941da858c604fd"
     },
     {
       "path": ".github/ISSUE_TEMPLATE/config.yml",

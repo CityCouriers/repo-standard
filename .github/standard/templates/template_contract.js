@@ -71,6 +71,10 @@ function templateFindings(name, text) {
   } else {
     for (const key of ['name', 'about']) if (!front[key]) add(`frontmatter bez pola ${key}`);
     if (front.labels !== REQUIRED_LABEL) add(`frontmatter: labels musi być dokładnie ${REQUIRED_LABEL}`);
+    // W skalarze YAML bez cudzysłowu „: ” jest niedozwolone; GitHub nie odczyta wtedy nagłówka szablonu.
+    for (const [key, value] of Object.entries(front)) {
+      if (value.includes(': ') && !value.startsWith('"') && !value.startsWith("'")) add(`frontmatter: wartość ${key} zawiera „: ” bez cudzysłowu`);
+    }
   }
 
   const body = bodyOf(text);

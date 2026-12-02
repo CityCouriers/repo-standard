@@ -1,6 +1,6 @@
 ---
 name: Epik
-about: Zgłoszenie zbiorcze: lista elementów, każdy w osobnym zgłoszeniu
+about: "Zgłoszenie zbiorcze: lista elementów, każdy w osobnym zgłoszeniu"
 labels: needs-triage
 ---
 
