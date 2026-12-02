@@ -269,10 +269,10 @@ test('materialize: ścieżka z .., bezwzględna, pusta lub z "." segmentem jest 
   const gh = f.fakeGitHub({ prs: { 1: pr(HEAD) } });
   const before = tmpLeft();
   for (const bad of ['../evil.js', '/abs/evil.js', 'a//b.js', './a.js', 'a/./b.js', 'a/../b.js', '']) {
-    assert.throws(() => drift.materialize(gh.api, f.REPO, HEAD, [f.FILE, bad]), DriftError, JSON.stringify(bad));
+    assert.throws(() => drift.materialize(gh.api, f.REPO, HEAD, [f.FILE, bad], drift.headEntries(gh.api, f.REPO, HEAD)), DriftError, JSON.stringify(bad));
   }
   assert.equal(tmpLeft(), before);
-  const root = drift.materialize(gh.api, f.REPO, HEAD, [f.FILE, '.github/brak.js']);
+  const root = drift.materialize(gh.api, f.REPO, HEAD, [f.FILE, '.github/brak.js'], drift.headEntries(gh.api, f.REPO, HEAD));
   try {
     assert.equal(fs.readFileSync(`${root}/${f.FILE}`, 'utf8'), f.GOOD);
     assert.equal(fs.existsSync(`${root}/.github/brak.js`), false);
@@ -556,4 +556,120 @@ test('push: baza przesunięta w trakcie przeliczania: PR zostaje pending, nowszy
   const s = setup({ prs: heads(1), hooks: { onGet: (path, state) => { if (path === 'repos/o/r/pulls/1') state.baseTip = h.fakeSha('nowsza-baza'); } } });
   await s.run(['push']);
   assert.deepEqual(s.gh.statuses.map((status) => status.state), ['pending']);
+});
+
+// ------------------------------------------------------------------ rodzaj wpisu drzewa Git (dowiązanie, moduł)
+
+test('pr: dowiązanie do zgodnego pliku w repo (contents oddaje treść celu) to odmowa, nie sukces', async () => {
+  const s = setup({ prs: { 1: { ...pr(HEAD), modes: { [f.FILE]: { mode: '120000', type: 'blob' } } } } });
+  const { code, out } = await s.run(['pr'], { PR_NUMBER: '1' });
+  assert.equal(code, 1);
+  assert.deepEqual(s.gh.statuses.map((status) => status.state), ['pending', 'failure']);
+  assert.ok(out.includes(`${f.FILE}: w HEAD nie jest zwykłym plikiem (tryb 120000): odmowa`));
+  assert.ok(s.gh.statuses[1].description.includes(`${f.FILE}: w HEAD nie jest zwykłym plikiem (tryb 120000)`));
+  assert.equal(s.gh.log.some((line) => line.includes(`/contents/${f.FILE.split('/').map(encodeURIComponent).join('/')}?`)), false);
+});
+
+test('pr: gitlink w miejscu pliku wzorca to odmowa', async () => {
+  const s = setup({ prs: { 1: { ...pr(HEAD), modes: { [f.FILE]: { mode: '160000', type: 'commit' } } } } });
+  const { code, out } = await s.run(['pr'], { PR_NUMBER: '1' });
+  assert.equal(code, 1);
+  assert.ok(out.includes(`${f.FILE}: w HEAD nie jest zwykłym plikiem (tryb 160000): odmowa`));
+});
+
+test('pr: katalog pośredni jako dowiązanie (pliki pod nim nie istnieją w drzewie) to rozjazd, nie sukces', async () => {
+  const s = setup({ prs: { 1: { ...pr(HEAD), modes: { '.github/standard': { mode: '120000', type: 'blob' }, [f.FILE]: null, [f.OTHER]: null } } } });
+  const { code, out } = await s.run(['pr'], { PR_NUMBER: '1' });
+  assert.equal(code, 1);
+  assert.equal(s.gh.statuses[1].state, 'failure');
+  assert.ok(out.includes(`${f.FILE}: brak pliku`));
+});
+
+test('pr: plik parametrów jako dowiązanie to failure z trybem, bez odczytu treści', async () => {
+  const s = setup({ prs: { 1: { ...pr(HEAD), modes: { [P]: { mode: '120000', type: 'blob' } } } } });
+  const { code, out } = await s.run(['pr'], { PR_NUMBER: '1' });
+  assert.equal(code, 1);
+  assert.equal(s.gh.statuses[1].description, `${P} w HEAD PR nie jest zwykłym plikiem`);
+  assert.ok(out.includes(`${P}: w HEAD nie jest zwykłym plikiem (tryb 120000)`));
+  assert.equal(s.gh.log.some((line) => line.includes('/contents/')), false);
+});
+
+test('pr: zwykły plik 100644 i wykonywalny 100755 są zgodne (sukces)', async () => {
+  for (const mode of ['100644', '100755']) {
+    const s = setup({ prs: { 1: { ...pr(HEAD), modes: { [f.FILE]: { mode, type: 'blob' } } } } });
+    const { code } = await s.run(['pr'], { PR_NUMBER: '1' });
+    assert.equal(code, 0, mode);
+    assert.deepEqual(s.gh.statuses.map((status) => status.state), ['pending', 'success'], mode);
+  }
+});
+
+test('pr: lista drzewa obcięta albo niepoprawna to błąd działania (failure, kod 2), nigdy sukces', async () => {
+  for (const truncated of [true, undefined, 'false']) {
+    const s = setup({ prs: { 1: { ...pr(HEAD), truncated: truncated === undefined ? null : truncated } } });
+    const { code } = await s.run(['pr'], { PR_NUMBER: '1' });
+    assert.equal(code, 2, String(truncated));
+    assert.equal(s.gh.statuses[1].state, 'failure');
+  }
+});
+
+test('headEntries i isRegular: dokładne komunikaty i tryby', () => {
+  const stub = (value) => ({ get: () => value });
+  assert.throws(() => drift.headEntries(stub(null), f.REPO, HEAD), /^DriftError: drzewo HEAD: niepoprawna odpowiedź API$/);
+  assert.throws(() => drift.headEntries(stub({ truncated: false, tree: {} }), f.REPO, HEAD), /^DriftError: drzewo HEAD: niepoprawna odpowiedź API$/);
+  assert.throws(() => drift.headEntries(stub({ truncated: true, tree: [] }), f.REPO, HEAD), /^DriftError: drzewo HEAD: lista obcięta przez API, nie da się potwierdzić rodzaju plików$/);
+  const seen = [];
+  const map = drift.headEntries({ get: (p) => { seen.push(p); return { truncated: false, tree: [{ path: 'a', mode: '100644', type: 'blob', sha: 'x' }] }; } }, f.REPO, HEAD);
+  assert.deepEqual(seen, [`repos/o/r/git/trees/${HEAD}?recursive=1`]);
+  assert.deepEqual([...map], [['a', { mode: '100644', type: 'blob' }]]);
+  assert.equal(drift.isRegular({ mode: '100644', type: 'blob' }), true);
+  assert.equal(drift.isRegular({ mode: '100755', type: 'blob' }), true);
+  for (const bad of [undefined, { mode: '120000', type: 'blob' }, { mode: '160000', type: 'commit' }, { mode: '040000', type: 'tree' }, { mode: '100644', type: 'tree' }, { mode: '100755', type: 'commit' }]) {
+    assert.equal(drift.isRegular(bad), false, JSON.stringify(bad));
+  }
+});
+
+test('pr: plik z uznanym odstępstwem pod dowiązanym katalogiem (albo gitlinkiem) to odmowa, nie sukces', async () => {
+  const LIB = '.github/lib/y.js';
+  const rel = h.makeRelease({ [f.FILE]: f.GOOD, [LIB]: 'module.exports = 2;\n' }, { version: 'v1.0.0', entries: [{ path: f.FILE, kind: 'exact', critical: true }, { path: LIB, kind: 'exact', overridable: true }] });
+  const paramsWithOverride = f.paramsText({ overrides: [{ path: LIB, reason: 'powód', until: '2026-12-01', issue: ISSUE5 }] });
+  for (const [mode, type] of [['120000', 'blob'], ['160000', 'commit']]) {
+    const tree = { [P]: paramsWithOverride, [f.FILE]: f.GOOD };
+    const s = setup({ prs: { 1: { ...pr(HEAD, { tree }), modes: { '.github/lib': { mode, type } } } }, rel, apiMap: { 5: {} } });
+    const { code, out } = await s.run(['pr'], { PR_NUMBER: '1' });
+    assert.equal(code, 1, mode);
+    assert.equal(s.gh.statuses[1].state, 'failure', mode);
+    assert.ok(out.includes(`${LIB}: w HEAD nie jest zwykłym plikiem (katalog nadrzędny .github/lib: tryb ${mode}): odmowa`), out);
+  }
+  const plain = setup({ prs: { 1: pr(HEAD, { tree: { [P]: paramsWithOverride, [f.FILE]: f.GOOD, [LIB]: 'module.exports = 9;\n' } }) }, rel, apiMap: { 5: {} } });
+  assert.equal((await plain.run(['pr'], { PR_NUMBER: '1' })).code, 0);
+});
+
+test('headEntries: powtórzona ścieżka w liście drzewa to błąd działania; entryProblem: katalogi nadrzędne i liść', () => {
+  const stub = (tree) => ({ get: () => ({ truncated: false, tree }) });
+  assert.throws(() => drift.headEntries(stub([{ path: 'a', mode: '120000', type: 'blob' }, { path: 'a', mode: '100644', type: 'blob' }]), f.REPO, HEAD), /^DriftError: drzewo HEAD: powtórzona ścieżka w liście API$/);
+  const entries = new Map([['a', { mode: '040000', type: 'tree' }], ['a/b', { mode: '120000', type: 'blob' }], ['a/f', { mode: '100644', type: 'blob' }], ['a/m', { mode: '160000', type: 'commit' }], ['t', { mode: '040000', type: 'tree' }]]);
+  assert.equal(drift.entryProblem(entries, 'a/b/c/d.js'), 'katalog nadrzędny a/b: tryb 120000');
+  assert.equal(drift.entryProblem(entries, 'a/f/x.js'), 'katalog nadrzędny a/f: tryb 100644');
+  assert.equal(drift.entryProblem(entries, 'a/m'), 'tryb 160000');
+  assert.equal(drift.entryProblem(entries, 'a/b'), 'tryb 120000');
+  assert.equal(drift.entryProblem(entries, 't'), 'tryb 040000');
+  assert.equal(drift.entryProblem(entries, 'a/f'), null);
+  assert.equal(drift.entryProblem(entries, 'a/brak/x.js'), null);
+  assert.equal(drift.entryProblem(entries, 'brak'), null);
+  assert.equal(drift.entryProblem(new Map([['x', { mode: '100644', type: 'blob' }]]), 'x/y'), 'katalog nadrzędny x: tryb 100644');
+});
+
+test('pr: drzewo mówi zwykły plik, a contents go nie oddaje (niespójność API): brak pliku i rozjazd, kod 1', async () => {
+  const tree = goodTree({ [f.FILE]: { type: 'dir' } });
+  const s = setup({ prs: { 1: { ...pr(HEAD, { tree }), modes: { [f.FILE]: { mode: '100644', type: 'blob' } } } } });
+  const { code, out } = await s.run(['pr'], { PR_NUMBER: '1' });
+  assert.equal(code, 1);
+  assert.equal(s.gh.statuses[1].state, 'failure');
+  assert.ok(out.includes(`${f.FILE}: brak pliku`));
+});
+
+test('pr: plik parametrów jako dowiązanie: stan failure', async () => {
+  const s = setup({ prs: { 1: { ...pr(HEAD), modes: { [P]: { mode: '120000', type: 'blob' } } } } });
+  await s.run(['pr'], { PR_NUMBER: '1' });
+  assert.deepEqual(s.gh.statuses.map((status) => status.state), ['pending', 'failure']);
 });

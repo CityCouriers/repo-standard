@@ -6,6 +6,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
+const os = require('node:os');
 const { spawnSync } = require('node:child_process');
 const params = require('../.github/standard/common/params');
 const drift = require('../.github/standard/drift/drift_run');
@@ -134,13 +135,13 @@ test('readHeadFile: dokładne komunikaty błędów i odrzucenie niepoprawnych od
 
 test('materialize: katalog z prefiksem standard-drift-, dokładny komunikat odmowy', () => {
   const gh = f.fakeGitHub({ prs: { 1: pr(HEAD) } });
-  const root = drift.materialize(gh.api, f.REPO, HEAD, [f.FILE]);
+  const root = drift.materialize(gh.api, f.REPO, HEAD, [f.FILE], drift.headEntries(gh.api, f.REPO, HEAD));
   try {
     assert.ok(path.basename(root).startsWith('standard-drift-'));
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-  assert.throws(() => drift.materialize(gh.api, f.REPO, HEAD, ['../evil.js']), /^DriftError: niedozwolona ścieżka pliku wzorca: \.\.\/evil\.js$/);
+  assert.throws(() => drift.materialize(gh.api, f.REPO, HEAD, ['../evil.js'], new Map()), /^DriftError: niedozwolona ścieżka pliku wzorca: \.\.\/evil\.js$/);
 });
 
 // ------------------------------------------------------------------ drift_run: konfiguracja
@@ -303,4 +304,23 @@ test('podsumowanie: kilka linii w pliku podsumowania jest rozdzielonych samymi z
   } finally {
     h.rmDir(dir);
   }
+});
+
+test('materialize: sprzątanie już usuniętego katalogu nie zasłania pierwotnego błędu', () => {
+  const original = fs.mkdtempSync;
+  let root = null;
+  fs.mkdtempSync = (...args) => { root = original(...args); return root; };
+  const entries = new Map([[f.FILE, { mode: '100644', type: 'blob' }]]);
+  const api = {
+    get() {
+      fs.rmSync(root, { recursive: true, force: true });
+      throw new DriftError('pierwotny błąd odczytu');
+    },
+  };
+  try {
+    assert.throws(() => drift.materialize(api, f.REPO, HEAD, [f.FILE], entries), /^DriftError: pierwotny błąd odczytu$/);
+  } finally {
+    fs.mkdtempSync = original;
+  }
+  assert.ok(root.startsWith(os.tmpdir()));
 });

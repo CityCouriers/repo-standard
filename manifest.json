@@ -120,7 +120,7 @@
       "path": ".github/standard/drift/drift_run.js",
       "kind": "exact",
       "critical": true,
-      "sha256": "8ba4b33eb6b853a8c59aea71cddfd6c6cb55bae17c6d2fe621f7858d644e8155"
+      "sha256": "0490ac787f67c36f270ec532095da3e74ca13bf8a1f9fe8efff7ddee5c62771b"
     },
     {
       "path": ".github/workflows/standard-drift.yml",

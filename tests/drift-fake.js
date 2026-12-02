@@ -63,6 +63,24 @@ function workspace({ files = { [FILE]: GOOD, [OTHER]: 'module.exports = 2;\n' },
 }
 
 /**
+ * Rekursywna lista drzewa Git HEAD wyprowadzona z `pr.tree` (tekst i odpowiedź `file` = zwykły plik 100644,
+ * `symlink` = 120000, `submodule` = gitlink 160000, tablica = katalog) i nadpisana przez `pr.modes`
+ * (ścieżka -> { mode, type } albo null = brak wpisu), np. dowiązanie, któremu `contents` oddaje treść celu.
+ */
+function treeListing(pr) {
+  const kind = (entry) => {
+    if (typeof entry === 'string' || entry?.type === 'file') return { mode: '100644', type: 'blob' };
+    if (entry?.type === 'symlink') return { mode: '120000', type: 'blob' };
+    if (entry?.type === 'submodule') return { mode: '160000', type: 'commit' };
+    if (Array.isArray(entry)) return { mode: '040000', type: 'tree' };
+    return null;
+  };
+  const map = new Map(Object.entries(pr.tree).map(([p, entry]) => [p, kind(entry)]));
+  for (const [p, entry] of Object.entries(pr.modes || {})) map.set(p, entry);
+  return [...map].filter(([, entry]) => entry !== null).map(([p, entry]) => ({ path: p, ...entry }));
+}
+
+/**
  * Atrapa REST GitHuba w pamięci. `prs`: numer -> { head, base, files: [{filename}], tree: { ścieżka: tekst | {type} } }.
  * `hooks.onGet(path)` i `hooks.onSend(method, path, body)` pozwalają zmieniać stan albo rzucać w trakcie.
  */
@@ -88,6 +106,11 @@ function fakeGitHub({ defaultBranch = 'main', prs = {}, issues = [], hooks = {} 
       if (entry === undefined) throw notFound(path);
       if (typeof entry === 'string') return { type: 'file', encoding: 'base64', content: b64(entry), size: Buffer.byteLength(entry) };
       return entry;
+    }
+    if ((m = /^repos\/o\/r\/git\/trees\/([0-9a-f]{40})\?recursive=1$/.exec(path))) {
+      const pr = Object.values(state.prs).find((candidate) => candidate.head === m[1]);
+      if (!pr) throw notFound(path);
+      return { truncated: pr.truncated === undefined ? false : pr.truncated, tree: treeListing(pr) };
     }
     throw new DriftError(`atrapa: nieobsłużona ścieżka ${path}`);
   };

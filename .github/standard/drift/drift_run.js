@@ -1,6 +1,7 @@
 'use strict';
 // Kontrola rozjazdu wzorca (`standard-drift`). Kod z domyślnej gałęzi; HEAD PR jest wyłącznie DANYMI: pliki wzorca
-// i plik parametrów są czytane przez REST (`contents`) do katalogu tymczasowego pod ścieżkami z zaufanego manifestu,
+// i plik parametrów są czytane przez REST (`contents`, tylko zwykłe pliki według drzewa Git) do katalogu
+// tymczasowego pod ścieżkami z zaufanego manifestu,
 // nic z PR nie jest wykonywane, a nazwy plików PR służą tylko do porównania napisów.
 //
 //   node drift_run.js pr     (pull_request_target: jawny commit status `standard-drift` na HEAD PR)
@@ -39,13 +40,53 @@ function readHeadFile(api, repo, sha, rel) {
   return data;
 }
 
-/** Zapisuje pliki z HEAD do nowego katalogu tymczasowego pod ścieżkami z manifestu; zwraca ścieżkę katalogu. */
-function materialize(api, repo, sha, relPaths) {
+/**
+ * Rzeczywiste wpisy drzewa Git commita HEAD: ścieżka -> { mode, type }. `contents` dereferencjonuje dowiązanie do
+ * zwykłego pliku w repozytorium (zwraca treść celu jako `file`), więc rodzaj wpisu rozstrzyga drzewo, nie `contents`.
+ * Lista obcięta przez API albo niepoprawna to błąd działania (nie da się potwierdzić rodzaju wpisów).
+ */
+function headEntries(api, repo, sha) {
+  const listing = api.get(`repos/${repo}/git/trees/${sha}?recursive=1`);
+  if (!Array.isArray(listing?.tree)) throw new DriftError('drzewo HEAD: niepoprawna odpowiedź API');
+  if (listing.truncated !== false) throw new DriftError('drzewo HEAD: lista obcięta przez API, nie da się potwierdzić rodzaju plików');
+  const entries = new Map(listing.tree.map((entry) => [entry.path, { mode: entry.mode, type: entry.type }]));
+  if (entries.size !== listing.tree.length) throw new DriftError('drzewo HEAD: powtórzona ścieżka w liście API');
+  return entries;
+}
+
+/** Zwykły plik: wpis `blob` w trybie 100644 albo 100755. */
+function isRegular(entry) {
+  return entry !== undefined && entry.type === 'blob' && (entry.mode === '100644' || entry.mode === '100755');
+}
+
+/**
+ * Powód odmowy dla ścieżki z manifestu albo null: katalog nadrzędny obecny w drzewie, ale nie jako katalog
+ * (dowiązanie, moduł, plik), albo sam wpis obecny, ale nie jako zwykły plik. Brak wpisu to nie odmowa, tylko brak
+ * pliku (rozstrzyga go kontrola wzorca, z odstępstwami); dlatego katalogi nadrzędne są sprawdzane jawnie, bo plik
+ * pod dowiązanym katalogiem nie występuje w drzewie, a przy uznanym odstępstwie brak pliku nie jest rozjazdem.
+ */
+function entryProblem(entries, rel) {
+  const segments = rel.split('/');
+  for (let i = 1; i < segments.length; i += 1) {
+    const prefix = segments.slice(0, i).join('/');
+    const parent = entries.get(prefix);
+    if (parent !== undefined && parent.type !== 'tree') return `katalog nadrzędny ${prefix}: tryb ${parent.mode}`;
+  }
+  const own = entries.get(rel);
+  return own !== undefined && !isRegular(own) ? `tryb ${own.mode}` : null;
+}
+
+/**
+ * Zapisuje pliki z HEAD do nowego katalogu tymczasowego pod ścieżkami z manifestu; zwraca ścieżkę katalogu.
+ * `entries` (z `headEntries`): pliki, które nie są zwykłymi plikami w drzewie HEAD, nie są pobierane.
+ */
+function materialize(api, repo, sha, relPaths, entries) {
   const root = fs.mkdtempSync(path.join(os.tmpdir(), 'standard-drift-'));
   try {
     for (const rel of relPaths) {
       const segments = rel.split('/');
       if (path.isAbsolute(rel) || segments.some((part) => part === '' || part === '.' || part === '..')) throw new DriftError(`niedozwolona ścieżka pliku wzorca: ${core.sanitize(rel)}`);
+      if (!isRegular(entries.get(rel))) continue;
       const data = readHeadFile(api, repo, sha, rel);
       if (data === null) continue;
       const target = path.join(root, ...segments);
@@ -113,7 +154,12 @@ async function evaluatePr(ctx, number, headSha) {
   if (!core.touchesStandard(files, baseManifest.files.map((entry) => entry.path))) {
     return { state: 'success', description: `PR nie dotyka plików wzorca (baza ${baseTag})`, lines: ['PR nie dotyka plików wzorca ani .github/: wczesne wyjście'], code: 0 };
   }
-  const headData = readHeadFile(ctx.api, ctx.repo, headSha, params.PARAMS_PATH);
+  const entries = headEntries(ctx.api, ctx.repo, headSha);
+  const paramsProblem = entryProblem(entries, params.PARAMS_PATH);
+  if (paramsProblem !== null) {
+    return { state: 'failure', description: `${params.PARAMS_PATH} w HEAD PR nie jest zwykłym plikiem`, lines: [`${params.PARAMS_PATH}: w HEAD nie jest zwykłym plikiem (${paramsProblem})`], code: 1 };
+  }
+  const headData = isRegular(entries.get(params.PARAMS_PATH)) ? readHeadFile(ctx.api, ctx.repo, headSha, params.PARAMS_PATH) : null;
   if (headData === null) {
     return { state: 'failure', description: `brak ${params.PARAMS_PATH} w HEAD PR`, lines: [`${params.PARAMS_PATH}: brak pliku w HEAD PR`], code: 1 };
   }
@@ -125,14 +171,17 @@ async function evaluatePr(ctx, number, headSha) {
   }
   const choice = await core.choosePin(base.standard, headParams.standard, (version) => sync.resolveTag(ctx.syncDeps.endpoints, sync.STANDARD_REPO, version, ctx.syncDeps.fetch));
   const manifest = await sync.fetchManifest(ctx.syncDeps.endpoints, sync.STANDARD_REPO, choice.pin.sha, ctx.syncDeps.fetch);
-  const root = materialize(ctx.api, ctx.repo, headSha, [...new Set([params.PARAMS_PATH, ...manifest.files.map((entry) => entry.path)])]);
+  const paths = [...new Set([params.PARAMS_PATH, ...manifest.files.map((entry) => entry.path)])];
+  const modeFindings = paths.map((rel) => [rel, entryProblem(entries, rel)]).filter(([, problem]) => problem !== null)
+    .map(([rel, problem]) => `${rel}: w HEAD nie jest zwykłym plikiem (${problem}): odmowa`);
+  const root = materialize(ctx.api, ctx.repo, headSha, paths, entries);
   let result;
   try {
     result = await sync.evaluateConsumer(root, headParams, choice.pin, { verify: true, env: ctx.env }, ctx.syncDeps);
   } finally {
     fs.rmSync(root, { recursive: true, force: true });
   }
-  const findings = [...choice.findings, ...result.findings];
+  const findings = [...modeFindings, ...choice.findings, ...result.findings];
   const lines = [...findings, ...choice.notes, ...result.notes];
   if (findings.length === 0) return { state: 'success', description: `zgodne z wzorcem ${choice.pin.version} (baza ${baseTag})`, lines, code: 0 };
   return { state: 'failure', description: `rozjazd wzorca ${choice.pin.version}: ${findings.length} (${findings[0]})`, lines, code: 1 };
@@ -260,7 +309,7 @@ async function main(argv, env = process.env, deps = {}) {
   }
 }
 
-module.exports = { readHeadFile, materialize, evaluatePr, processPr, main };
+module.exports = { readHeadFile, headEntries, isRegular, entryProblem, materialize, evaluatePr, processPr, main };
 
 if (require.main === module) {
   main(process.argv.slice(2)).then((code) => { process.exitCode = code; });
