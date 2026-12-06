@@ -545,6 +545,32 @@ test('obejście: klucz prywatny wstawiony w zmieniony plik tekstowy, gdy linie B
   }
 });
 
+test('wejścia: CRLF w zmienionym pliku (dopisany token wykryty, dopisek obok starego tokenu nie), usunięcie pliku z sekretem i zmiana trybu nie dają trafienia', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const old = `klucz = "${fakeToken()}"\r\nb\r\n`;
+    putBytes(r, 'node_modules/p/crlf.env', Buffer.from(old));
+    putBytes(r, 'node_modules/p/usun.env', Buffer.from(old));
+    putBytes(r, 'node_modules/p/tryb.env', Buffer.from(old));
+    r.commit('stare sekrety w wyłączonej ścieżce, końce CRLF', {});
+    r.base = r.git('rev-parse', 'HEAD');
+    const added = r.pr(95, (commit) => { putBytes(r, 'node_modules/p/crlf.env', Buffer.from(`${old}klucz2 = "${fakeToken()}"\r\n`)); commit('dopisany token CRLF', {}); });
+    assert.equal(scanPr(r, 95, added).code, 1, 'dopisany token w pliku CRLF');
+    const harmless = r.pr(96, (commit) => {
+      putBytes(r, 'node_modules/p/crlf.env', Buffer.from(`${old}zwykła linia\r\n`));
+      fs.rmSync(path.join(r.work, 'node_modules/p/usun.env'));
+      commit('dopisek obok starego tokenu i usunięcie pliku', {});
+      r.git('update-index', '--chmod=+x', 'node_modules/p/tryb.env');
+      r.git('commit', '-q', '-m', 'zmiana trybu');
+    });
+    const ok = scanPr(r, 96, harmless);
+    assert.equal(ok.code, 0, ok.err + ok.out);
+  } finally {
+    r.cleanup();
+  }
+});
+
 test('odcisk z .gitleaksignore wycisza w drugim przebiegu tylko to jedno trafienie (reguła i linia), nie cały plik', (t) => {
   if (needReal(t)) return;
   const r = repo();
