@@ -1,0 +1,195 @@
+{
+  "schema": 1,
+  "version": "v1.0.0",
+  "files": [
+    {
+      "path": ".github/standard/standard_sync.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "7711fb3b60ff7daef212b793cc7148072842c36a13063934ba1e295382502ca0"
+    },
+    {
+      "path": ".github/standard/common/params.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "332bee736d2dc051a7a0143ef5d3961d060ea738b1441d854b6d9472aa23bf9b"
+    },
+    {
+      "path": ".github/standard/common/overrides_api.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "35be8336401aff646f953ed296ae26d1f798da651fba8a22ecca706fb36ea6aa"
+    },
+    {
+      "path": "scripts/ci/privacy-scan.sh",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "9b941146761b605fabde9f7eec4c41ccfbba0f3cfa4c2d9c2464e1796df049ff"
+    },
+    {
+      "path": ".github/standard/pr-link/pr_link_syntax.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "f5844d431fc785720d675c6e60a78a220351c545d8f2338600d285af96b255bf"
+    },
+    {
+      "path": ".github/standard/pr-link/cases.json",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "1dc0c0ca73557d69be17286411e9a59443775c1f299099c0f0a615f3ddfff124"
+    },
+    {
+      "path": ".github/PULL_REQUEST_TEMPLATE.md",
+      "kind": "seed",
+      "markers": [
+        "Fixes #<nr>",
+        "## Dowody",
+        "## Mutacje",
+        "## Ryzyko i wycofanie",
+        "Podpis:"
+      ],
+      "sha256": "cdbfd1c4d0c1234632322403934f8eecabb2d11018d753cbf9ff70ac50e525f1"
+    },
+    {
+      "path": ".github/standard/audit/issue-audit-gate.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "bfc1d2374e91eda71e4c48d341580e263dec9632035ecb71f758cbdf9f243322"
+    },
+    {
+      "path": ".github/standard/audit/issue-audit-html.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "39003f973aba70976587cd3c2d7dbe2273757a476a218f25faff02919d12033d"
+    },
+    {
+      "path": ".github/standard/audit/issue-audit-sides.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "ea97accc5011f5b64d56c0819226a67a8a29d6563d084c52117cdb373d28a2bc"
+    },
+    {
+      "path": ".github/standard/audit/issue-audit-fetch.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "0d45a7634e682ea3df0ca7b16c17bdfd45251fb9c5a1aa70c9f4d4bbe18bc6fe"
+    },
+    {
+      "path": ".github/workflows/issue-audit.yml",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "ed414ecf6b707f79175e48a070ea3fd9545065ff38b067d6ebb0bcecbb5c5b77"
+    },
+    {
+      "path": ".github/standard/labels/labels-core.json",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "b41d842466d69f5c3478903ff3dd28240586f0d791b6ea28e30c8008131ef761"
+    },
+    {
+      "path": ".github/standard/labels/labels_sync.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "57bbd1066d730c1d1821f8bfcfd9f93cd555c1dd633609edaab365627476d9d3"
+    },
+    {
+      "path": ".github/workflows/labels-sync.yml",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "9d7d0b917ca8d27f8948bf635e4a859677722859ff3784e8b19dc0f01353ea58"
+    },
+    {
+      "path": ".github/standard/drift/commit_status.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "fe1ac26bd23739dd4b05ee1ca209327e2c56c71bf372e18f945f90a3b3e83acd"
+    },
+    {
+      "path": ".github/standard/drift/drift_api.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "0df74c39c982148219eb3f979ca3ab6591fc7bdc8d7b173485a0582eeb731f04"
+    },
+    {
+      "path": ".github/standard/drift/drift_core.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "d49ef3ec05e847c5e12bd7ad11e6718a8020ac7ec433c00cf48132bc96aaaeff"
+    },
+    {
+      "path": ".github/standard/drift/drift_run.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "0490ac787f67c36f270ec532095da3e74ca13bf8a1f9fe8efff7ddee5c62771b"
+    },
+    {
+      "path": ".github/workflows/standard-drift.yml",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "931e8d3bb90f205eae51b549df8b70358685fa0f50c7cdc0b2874dc6ff2fa028"
+    },
+    {
+      "path": ".github/repo-standard.json",
+      "kind": "param"
+    },
+    {
+      "path": ".github/standard/templates/template_contract.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "b05260d54dbac7ca8d083b94b5bd07e321b48d0125fdb2f2cb05aca39db1a27e"
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/zadanie.md",
+      "kind": "seed",
+      "markers": [
+        "## Triage",
+        "| priorytet |",
+        "| ryzyko |",
+        "| obszar |",
+        "**Refs:**",
+        "**Rola autora:**",
+        "**Rola recenzenta",
+        "Podpis:"
+      ],
+      "sha256": "460ef6c4ed95f40c3f9c1acf6c648e199046f086401e3ebd6478554d16c524a1"
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/blad.md",
+      "kind": "seed",
+      "markers": [
+        "## Triage",
+        "| priorytet |",
+        "| ryzyko |",
+        "| obszar |",
+        "**Refs:**",
+        "**Rola autora:**",
+        "**Rola recenzenta",
+        "Podpis:"
+      ],
+      "sha256": "645a016fe9af389f519b742e8e85587af703497e90d05e1ecc796a81b0c3b192"
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/epik.md",
+      "kind": "seed",
+      "markers": [
+        "## Triage",
+        "| priorytet |",
+        "| ryzyko |",
+        "| obszar |",
+        "**Refs:**",
+        "**Rola autora:**",
+        "**Rola recenzenta",
+        "Podpis:"
+      ],
+      "sha256": "9022014bf455f37190a537eee2b791be5afbd795773d73806f941da858c604fd"
+    },
+    {
+      "path": ".github/ISSUE_TEMPLATE/config.yml",
+      "kind": "seed",
+      "markers": [
+        "blank_issues_enabled: false"
+      ],
+      "sha256": "3e90a4f719ce7082873cd7009cb5dd792042e0b79a6b4860c8901f8d22eccbd3"
+    }
+  ]
+}
