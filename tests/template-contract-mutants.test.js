@@ -67,6 +67,17 @@ test('parseFrontmatter: bez spacji po dwukropku, ze spacjami na końcu, linie ob
   assert.deepEqual(contract.parseFrontmatter('---\n\n---\n'), {});
 });
 
+test('frontmatter: „: ” w wartości bez cudzysłowu to naruszenie (niepoprawny YAML), w cudzysłowie albo bez spacji nie', () => {
+  const message = (key) => `t.md: frontmatter: wartość ${key} zawiera „: ” bez cudzysłowu`;
+  assert.deepEqual(find(VALID.replace('about: Opis', 'about: Zbiorcze: lista')), [message('about')]);
+  assert.deepEqual(find(VALID.replace('name: Zadanie', 'name: A: b')), [message('name')]);
+  assert.deepEqual(find(VALID.replace('about: Opis', 'about: "Zbiorcze: lista"')), []);
+  assert.deepEqual(find(VALID.replace('about: Opis', "about: 'Zbiorcze: lista'")), []);
+  assert.deepEqual(find(VALID.replace('about: Opis', 'about: godz. 10:30 i a:b')), []);
+  assert.deepEqual(find(VALID.replace('about: Opis', 'about: x "Zbiorcze: lista"')), [message('about')]);
+  assert.deepEqual(find(VALID.replace('about: Opis', "about: x 'Zbiorcze: lista'")), [message('about')]);
+});
+
 test('bodyOf: ogranicznik musi stać na początku tekstu', () => {
   const text = 'x\n---\na: b\n---\ntreść\n';
   assert.equal(contract.bodyOf(text), text);
