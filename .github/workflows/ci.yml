@@ -34,6 +34,13 @@ jobs:
         with:
           node-version: 22
 
+      # Testy skanu sekretów uruchamiają prawdziwego gitleaksa (wersja i suma z `scan.sh`); w CI jego brak to porażka.
+      - name: Gitleaks do testów skanu sekretów
+        run: |
+          export GITLEAKS_BIN="$RUNNER_TEMP/gitleaks"
+          bash .github/standard/secret-scan/scan.sh --install
+          echo "GITLEAKS_BIN=$GITLEAKS_BIN" >> "$GITHUB_ENV"
+
       - name: Testy
         run: node --test "tests/*.test.js"
 

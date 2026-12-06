@@ -129,6 +129,30 @@
       "sha256": "931e8d3bb90f205eae51b549df8b70358685fa0f50c7cdc0b2874dc6ff2fa028"
     },
     {
+      "path": ".github/standard/secret-scan/scan.sh",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "9f3c764420ce5dc1f9cba387a657a4a97f3638b0a7c5eb041e871dcf66acdf33"
+    },
+    {
+      "path": ".github/standard/secret-scan/scan_status.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "3d2e44bb683f6b6e656f37724098f48c53d178bcbff749a1bc2bfc4a02717bc8"
+    },
+    {
+      "path": ".github/standard/secret-scan/validate-config.js",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "9fc32b72181d41a0197cc0438f1e4b056cf490e9801a1080ea4f103eff79584b"
+    },
+    {
+      "path": ".github/workflows/secret-scan.yml",
+      "kind": "exact",
+      "critical": true,
+      "sha256": "a54e4739c6b195346ff8a0cd8d3156462a8875e1ac746f1b310b851d644ed2e5"
+    },
+    {
       "path": ".github/repo-standard.json",
       "kind": "param"
     },

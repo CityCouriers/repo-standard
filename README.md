@@ -1,6 +1,6 @@
 # repo-standard
 
-> **Status: wersja wstępna, przed wydaniem `v1.0.0`.** Działa synchronizator `standard_sync.js` (`check`, `check --self`, `apply`), walidator pliku parametrów, manifest i CI tego repozytorium (testy, skan prywatności, skan sekretów). Działa też bramka audytu zgłoszeń z triage (workflow `issue-audit.yml`, opis w sekcji „Bramka audytu zgłoszeń”), w tym repozytorium: zgłoszenia tego repozytorium są audytowane tą bramką. Działa też kontrola rozjazdu (workflow `standard-drift.yml`, sekcja „Kontrola rozjazdu”); jej pilot na prawdziwym zestawie reguł gałęzi jeszcze się nie odbył, więc u konsumentów jest informacyjna. Pozostałe elementy z tabeli poniżej (`review-gate` i inne) powstają w kolejnych zgłoszeniach. Do wydania `v1.0.0` niczego stąd nie wolno kopiować do produkcyjnych repozytoriów.
+> **Status: wersja wstępna, przed wydaniem `v1.0.0`.** Działa synchronizator `standard_sync.js` (`check`, `check --self`, `apply`), walidator pliku parametrów, manifest i CI tego repozytorium (testy, skan prywatności, skan sekretów). Działa też bramka audytu zgłoszeń z triage (workflow `issue-audit.yml`, opis w sekcji „Bramka audytu zgłoszeń”), w tym repozytorium: zgłoszenia tego repozytorium są audytowane tą bramką. Działa też kontrola rozjazdu (workflow `standard-drift.yml`, sekcja „Kontrola rozjazdu”); jej pilot na prawdziwym zestawie reguł gałęzi jeszcze się nie odbył, więc u konsumentów jest informacyjna. Skan sekretów ma gotowy workflow `secret-scan.yml` z jawnym statusem `secret-scan-head` (sekcja „Skan sekretów”); jego pilot też jeszcze się nie odbył, więc status nie jest wymaganą kontrolą. Pozostałe elementy z tabeli poniżej (`review-gate` i inne) powstają w kolejnych zgłoszeniach. Do wydania `v1.0.0` niczego stąd nie wolno kopiować do produkcyjnych repozytoriów.
 
 Docelowo: wspólne przepływy GitHub Actions, skrypty bramek i szablony dla repozytoriów CityCouriers. Każdy element ma mieć jedną wersję wzorcową, a repozytorium, które go używa, kopiuje ją bez zmian i trzyma jeden mały plik parametrów. Rozjazd kopii od wzorca ma wykrywać automat.
 
@@ -389,6 +389,103 @@ Co sobotę job `drift-issue` utrzymuje jedno zgłoszenie. Własne zgłoszenie to
 ### Źródła wzorca
 
 Rozwiązania do wykrywania rozjazdu istnieją (harmonogram tygodniowy i jedno zgłoszenie ze stałym znacznikiem, aktualizowane w miejscu zamiast duplikatów), na przykład [BaseCoat: version drift](https://ivegamsft.github.io/basecoat/guides/version-drift/) i [repo-file-sync-action](https://github.com/BetaHuhn/repo-file-sync-action) (to ostatnie otwiera PR z plikami, czego świadomie nie robimy: `GITHUB_TOKEN` nie zapisuje workflow). Bierzemy: jedno zgłoszenie aktualizowane w miejscu i odcisk zmian. Nie bierzemy: automatycznego PR (sekcja „Aktualizacja wzorca w konsumencie”) ani nowej zależności. Wymagane kontrole i `pull_request_target`: dokumentacja GitHuba (linki wyżej). Dla statusu wymaganego na HEAD przyjęliśmy jawny commit status, bo wynik natywnego checka `pull_request_target` nie musi być przypisany do HEAD PR; pilot to potwierdza albo odrzuca.
+
+## Skan sekretów (`secret-scan`)
+
+Workflow `.github/workflows/secret-scan.yml` oraz pliki w `.github/standard/secret-scan/` (`scan.sh`, `scan_status.js`, `validate-config.js`) to pliki `critical`, `exact`: konsument kopiuje je bez zmian i nie ma dla nich odstępstwa. Skaner to gitleaks z przypiętą wersją i sumą SHA-256 archiwum (sprawdzaną przed rozpakowaniem), pobierany z `--proto '=https' --tlsv1.2`. Wersja i suma są w jednym miejscu: `scan.sh`. Skrypt `scan_status.js` używa wspólnego modułu statusu `.github/standard/drift/commit_status.js`.
+
+**Forma: osobny plik, nie job w `ci.yml`.** `standard_sync` porównuje pliki całe po sumie, a `ci.yml` każdy konsument ma inny, więc job w nim wymagałby rodzaju `block` i trudnego do pilnowania rozjazdu bloku. Osobny plik ma własne wyzwalacze (harmonogram, push, ręczne) i własną współbieżność, a tylko on daje zaufany wyzwalacz `pull_request_target` bez wpływu na resztę CI uruchamianą z kodu PR.
+
+| zdarzenie | job (nazwa) | uprawnienia | co robi |
+| --- | --- | --- | --- |
+| `pull_request_target` (opened, synchronize, reopened, ready_for_review) | `start` | `contents`: read; `pull-requests`: read; `statuses`: write | czyta HEAD PR przez API, zapisuje `pending` na tym SHA |
+| to samo | `scan` | `contents`: read | pobiera historię PR, waliduje konfigurację, skanuje zakres od bazy do HEAD, kontrola ujemna; nie zapisuje statusów |
+| to samo | `report` | `contents`: read; `pull-requests`: read; `statuses`: write | po `start` i `scan` (zawsze): ponowny odczyt HEAD i zapis `success` albo `failure` |
+| `push` na `main` | `reconcile` | `contents`: read; `pull-requests`: read; `statuses`: write | reconciler statusów otwartych PR |
+| `push` na `main`, `workflow_dispatch`, `schedule` (sobota) | `scan-all` | `contents`: read | skan całej historii (`--all`) |
+
+Poziom workflow ma `permissions: {}`, wartości ze zdarzenia idą przez `env`, akcje są na pełnym SHA, `persist-credentials: false`, `runs-on: ubuntu-24.04`. Przebiegi są anulowane tylko dla PR (anulowany skan `push` zostawiłby lukę).
+
+### Granica zaufania
+
+Zasada: kontrola, która ma powstrzymać zmianę, nie może być wykonywana z kodu tej zmiany. Dlatego skan PR biegnie na `pull_request_target`: workflow, skrypty, `.gitleaks.toml` i `.gitleaksignore` pochodzą z domyślnej gałęzi (SHA bazy), a HEAD PR jest wyłącznie danymi. `actions/checkout` pobiera domyślną gałąź bez `ref:`, a historia PR trafia do lokalnego repozytorium przez `git fetch origin +refs/pull/<numer>/head` (numer przez `env`; pobrany HEAD musi równać się SHA zapisanemu przez `start`) i jest skanowana jako zakres od SHA bazy do HEAD. Nic z HEAD PR nie jest wykonywane ani czytane jako konfiguracja. Domyślna ochrona `actions/checkout` v7 blokuje tylko bezpośredni checkout głowy PR z forka; pobranie refu przez `git fetch` nie jest nią objęte, więc ta granica to świadoma decyzja projektowa, pilnowana testem kontraktu (zakaz `allow-unsafe-pr-checkout`, `ref:` i `repository:` w `checkout` oraz wykonywania czegokolwiek z pobranej historii).
+
+Skutek: PR usuwający krok skanu, zmieniający workflow albo dopisujący wyjątek w `.gitleaks.toml` czy `.gitleaksignore` nie zmienia skanu tego PR. Nowa konfiguracja obowiązuje po scaleniu, a jej zmiana jest zmianą plików bramek (`review_gate.protected_paths`, werdykt z linią „Zmiana bramki: zaakceptowana”). Skan PR obejmuje tylko commity nowe względem bazy, więc odcisk w `.gitleaksignore` (dotyczy commitu już w historii domyślnej gałęzi) dopisuje się w osobnym PR i działa na skanie `--all`. Fałszywy alarm w nowym commicie PR naprawia się w tym commicie, a wyjątek ścieżkowy wymaga dwóch PR (świadomy koszt).
+
+### Status na HEAD PR
+
+Wymagany w rulesecie jest jawny commit status o kontekście `secret-scan-head` (nie nazwa zadania), zapisany przez wspólny moduł `commit_status.js` na SHA HEAD odczytany przez API w czasie biegu, nie z danych zdarzenia. Joby workflow mają inne nazwy niż kontekst (status i check o tej samej nazwie musiałyby przejść oba, [dokumentacja](https://docs.github.com/en/pull-requests/how-tos/merge-and-close-pull-requests/troubleshooting-required-status-checks)); natywne checki `start`, `scan`, `report` są informacyjne i nigdy niewymagane. Mapowanie: `success` wyłącznie przy wyniku `scan` `success`, `failure` przy wyniku `failure`; anulowany albo pominięty `scan` zostawia `pending` (scalenie zablokowane), bo natywny check `skipped` liczyłby się GitHubowi jako zaliczony. Przed zapisem wyniku `report` czyta HEAD jeszcze raz: gdy się zmienił, nic nie zapisuje (nowy commit ma własny bieg). Opis statusu zawiera skróty SHA bazy i skanowanego HEAD.
+
+### Zmiana `main` i granica gwarancji
+
+Po `push` na domyślną gałąź job `reconcile` ma dwa kroki: (1) `pending` na HEAD każdego otwartego PR do tej gałęzi, przed jakimkolwiek przeliczeniem; (2) ponowny skan pary (HEAD PR, nowa baza) i zapis wyniku z SHA bazy w opisie, dla najwyżej 25 PR, reszta zostaje `pending` z komunikatem w podsumowaniu przebiegu. Błąd odczytu lub zapisu to `pending` albo `failure`, nigdy `success`; HEAD zmieniony w międzyczasie albo baza przesunięta w trakcie biegu to brak zapisu. Skan `--all` całego `main` na każdym `push` wykrywa po fakcie sekret, który wszedł w oknie.
+
+**Granica gwarancji: proces nie jest atomowy.** Ustawienie rulesetu „wymagaj aktualnej gałęzi” (`strict`) nie jest ani wymagane, ani ustawiane przez ten workflow: zmuszałoby każdy PR do aktualizacji po każdym scaleniu. Przy `strict` wyłączonym wcześniejszy `success` na tym samym HEAD pozwala scalić PR w oknie między zmianą bazy a krokiem (1); SHA bazy w opisie statusu nie jest przez GitHub egzekwowany. To samo ryzyko okna co przy kontroli rozjazdu, z dodatkowym wykryciem po fakcie. Długość okna mierzy pilot.
+
+### Konfiguracja lokalna i jej walidacja
+
+Poza manifestem konsument może mieć `.gitleaks.toml` (opcjonalny) i `.gitleaksignore`. `validate-config.js` czyta je z domyślnej gałęzi i działa jak lista dozwolonych konstrukcji: wszystko inne to kod 2 i skan się nie zaczyna.
+
+- `.gitleaks.toml`: zwykły plik (nie katalog, nie dowiązanie), z `[extend]` i `useDefault = true` (bez tego konfiguracja cicho wyłącza reguły domyślne). Dozwolone bloki `[[allowlists]]`, a w nich wyłącznie `description`, `paths` i `commits`. Wpis `paths` to dokładna ścieżka pliku w postaci `'^ścieżka\.rozszerzenie
+- `review-gate` i `standard-drift` biegną na `pull_request_target` z kodem z domyślnej gałęzi. HEAD PR jest wyłącznie danymi, nigdy nie jest wykonywany.
+- Zaufane wartości `standard.version`, `standard.sha` i ścieżkę manifestu weryfikator czyta z pliku parametrów na domyślnej gałęzi (SHA bazy PR), nie z HEAD PR.
+- Aktualizacja wzorca to osobna operacja: nowy SHA obowiązuje dla PR tylko wtedy, gdy jest commitem tagu wydania tego repozytorium nowszego niż wersja bazy, a werdykt audytu zawiera linię `Wzorzec: <wersja> <pełny SHA>`.
+- Podpis z dopiskiem roli jest ważny tylko w ostatniej niepustej linii, a strona musi zgadzać się z aplikacją, przez którą powstał komentarz. To protokół, nie dowód kryptograficzny: wszystko idzie z jednego konta.
+
+## Runnery
+
+Każdy workflow wyzwalany przez `pull_request` albo `pull_request_target` ma `runs-on` jako literalną etykietę runnera GitHub-hosted. Własne runnery mają być niedostępne dla kodu PR (wymóg wobec ustawień organizacji, którego to repozytorium samo nie weryfikuje); wolno je wskazać tylko w workflow wyzwalanych zdarzeniami z kodem z domyślnej gałęzi. Kontrola polityki w repozytorium jest warstwą dodatkową; barierą prewencyjną są ustawienia grup runnerów w organizacji ([Secure use](https://docs.github.com/en/actions/reference/security/secure-use)).
+
+## Adopcja (po wydaniu `v1.0.0`)
+
+1. Skopiuj wydanie: raz pobierz ręcznie `.github/standard/standard_sync.js` i `.github/standard/common/params.js` z wydania po pełnym SHA commita (sprawdź sumy z `manifest.json`), a potem uruchom `node .github/standard/standard_sync.js apply --version v1.0.0`; skrypt zastąpi te pliki zweryfikowanymi.
+2. Uzupełnij `.github/repo-standard.json` (daty aktywacji, listy jobów strażnika, dodatkowe ścieżki bramki przeglądu, `drift.strict`).
+3. Dopisz do ochrony domyślnej gałęzi wymagane kontrole `quality-gate`, `review-gate` i `secret-scan`. Kontrolę `standard-drift` dopisujesz jako wymaganą dopiero po wynikach pilota i na osobną decyzję właściciela; do tego czasu jest informacyjna.
+4. Włącz `standard-drift.yml` i sprawdź, że kontrola jest zielona na czystej kopii.
+5. Dodaj do konsumenta `.gitattributes` z wpisem `* text=auto eol=lf` (jak tutaj); bez niego checkout z końcami CRLF na Windows zepsuje sumy `exact`.
+
+Adopcję wykonuje jedna sesja agenta na jedno repozytorium, na zlecenie koordynatora, w jednym PR (Draft) „Adopcja wzorca vX.Y.Z”, z własnym audytem konsumenta. Jeśli konsument miał wcześniej własną kopię elementu, PR usuwa ją i opisuje różnice zachowania (było/jest); lepsze zachowanie starej kopii to zgłoszenie do wzorca, nie lokalna łata. Zmiany ustawień ochrony gałęzi wykonuje właściciel, PR je tylko opisuje. W opisie PR: `check` kod 0 na czystym checkoucie i, dla repozytorium publicznego, wynik skanu prywatności z liczbą trafień.
+
+## Zasady tego repozytorium
+
+- Repozytorium jest publiczne. Nie ma w nim danych klientów ani kandydatów, nazw klientów, danych osobowych, kluczy, domen wewnętrznych, identyfikatorów instalacji ani odnośników do prywatnych zasobów. Testy używają wyłącznie danych syntetycznych.
+- Od ustawienia ochrony domyślnej gałęzi każda zmiana idzie przez PR z audytem strony przeciwnej; zmiana plików bramek wymaga jawnej akceptacji w werdykcie.
+- Licencja: [MIT](LICENSE). Narzędzia pobierane w trakcie pracy (gitleaks, actionlint, release-drafter) nie wchodzą do repozytorium: [THIRD_PARTY.md](THIRD_PARTY.md).
+` (cudzysłów pojedynczy, ścieżka z liter, cyfr, `_`, `-`, `/` i `\.`; gitleaks traktuje `paths` jako wyrażenia regularne dopasowywane bez zakotwiczenia, więc kotwice są wymagane). Wpis `commits` to pełne SHA. Każdy wpis stoi w osobnej linii, a linia bezpośrednio przed nim to komentarz uzasadnienia. Zakazane: `regexes`, `stopwords`, `condition`, `targetRules`, `[[rules]]`, `[allowlist]` i wszystko inne.
+- `.gitleaksignore`: zwykły plik; każda linia to komentarz, pusta albo odcisk `pełne-SHA:plik:reguła:numer`, a linia bezpośrednio przed odciskiem to komentarz uzasadnienia. Odcisk bez SHA commitu jest odrzucany (obejmowałby każdy commit).
+- Walidator jest minimalnym skanerem linii, nie parserem TOML (Node nie ma wbudowanego modułu TOML, a zależności są zakazane).
+
+Konsument dopisuje `.github/workflows/secret-scan.yml`, `.gitleaks.toml` i `.gitleaksignore` do `review_gate.protected_paths` swojego pliku parametrów; nowych pól parametrów nie ma.
+
+### Kontrola ujemna
+
+Po skanie `scan.sh` skanuje katalog ze sztucznym tokenem z `--exit-code 42` i tą samą konfiguracją, która skanuje. Gitleaks zwraca kod 1 zarówno przy wykryciu, jak i przy błędzie, więc czerwone jest wszystko poza dokładnie 42. Kody skryptu: 0 czysto, 1 wykryto sekret, 2 błąd działania (nigdy „czysto”).
+
+### Co log zawiera
+
+Wartości trafień są zredagowane (`--redact`, bez `--verbose`), ale tekstowy raport gitleaksa drukuje autora, adres e-mail i datę commitu trafienia. W repozytorium publicznym to dane już publiczne w historii; w prywatnym log jest widoczny dla osób z dostępem do przebiegów. SARIF nie jest generowany (wgrywanie do code scanning wymaga w repozytoriach prywatnych Advanced Security, a artefakt w publicznym jest publiczny); decyzja po wydaniu `v1.0.0`.
+
+### Harmonogram
+
+Bieg tygodniowy `--all` (sobota) działa, dopóki repozytorium ma aktywność: harmonogramy w repozytoriach publicznych wyłączają się po 60 dniach bez aktywności ([dokumentacja](https://docs.github.com/en/actions/reference/workflows-and-actions/events-that-trigger-workflows#schedule)). Głównym zabezpieczeniem historii jest skan `--all` na każdym `push` do `main`; harmonogram jest uzupełnieniem.
+
+### Repozytoria publiczne
+
+Dokumentacja GitHuba opisuje politykę zdarzeń dla `pull_request_target` w repozytoriach publicznych (stan na 2026-11-24: tryb oceny, egzekwowanie od 2026-12-02, [dokumentacja](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)). Przed adopcją w repozytorium publicznym sprawdź jej wpływ na ten workflow.
+
+### Kolejność adopcji (konsument; jeden PR nie wystarcza)
+
+1. Warunek wstępny: zaufana bramka przeglądu jest scalona, aktywna i wymagana w rulesecie konsumenta, a trzy pliki z sekcji o konfiguracji są w `review_gate.protected_paths`. Dopóki tego nie ma, nowy skan nie jest uznawany za wystarczający.
+2. PR 1 dodaje pliki wzorca (kopia wydania) i NIE usuwa dotychczasowego skanu. Sam PR 1 nie ma jeszcze zaufanego skanu (workflow z bazy go nie zawiera), więc chronią go: dotychczasowy skan, niezależny audyt zmiany plików i `standard_sync check` (suma `exact`).
+3. Po scaleniu: ręczne uruchomienie `workflow_dispatch` z domyślnej gałęzi (`--all`), wynik zielony odnotowany w PR.
+4. Pilot na prawdziwych zdarzeniach PR w repozytorium próbnym (czerwony PR, nowy SHA zielony, anulowanie i pominięcie bez fałszywego sukcesu, odmowa scalenia przy czerwonym i oczekującym kontekście, zmiana `main` w trzech fazach) i jawne GO/NO-GO. Do tego czasu `secret-scan-head` nie jest wymaganą kontrolą u żadnego konsumenta. Po GO właściciel w odrębnej operacji (poza scaleniem PR) dodaje kontekst `secret-scan-head` do wymaganych kontroli rulesetu i zastępuje w nim dotychczasowy wymagany `secret-scan`.
+5. PR 2 usuwa dotychczasowy skan (np. job w `ci.yml`) i przestawia wymaganą kontrolę; w PR zapisana jest data i nazwa wymaganego kontekstu.
+
+W tym repozytorium job `secret-scan` w `ci.yml` zostaje do spełnienia kroków 3-4; jego usunięcie to osobny, późniejszy PR.
+
+### Źródła wzorca
+
+Porównano pięć wersji skanu: trzy osobne workflow w prywatnych repozytoriach organizacji, job w publicznym `CityCouriers/pc` i jego kopię w tym repozytorium. Baza: job z `pc` w commicie `2538247b1eb428f151db4c264ca751cad4de6f89`. Bierzemy: gitleaks 8.30.1 z sumą SHA-256, akcje na SHA, `persist-credentials: false`, uprawnienia na jobach, zakresy PR i `--all`, `--redact`, kontrolę ujemną; z wersji prywatnych: plik odcisków `.gitleaksignore` i obowiązkowe `useDefault`. Nie bierzemy: zakresu `poprzedni..bieżący` na `push` (kruchy na nowej gałęzi i po force-push), `cancel-in-progress` dla `push`, typu `edited`, `ubuntu-latest`, akcji na tagach i [gitleaks-action](https://github.com/gitleaks/gitleaks-action) (licencja dla organizacji). Zasady `pull_request_target`: [dokumentacja](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target) i [GitHub Security Lab](https://securitylab.github.com/resources/github-actions-preventing-pwn-requests). Natywny skan sekretów GitHuba jest uzupełnieniem, nie zamiennikiem.
 
 ## Zaufanie do kodu bramek
 

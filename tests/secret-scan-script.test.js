@@ -1,0 +1,466 @@
+'use strict';
+// Zachowanie `scan.sh`: kody wyjścia, argumenty gitleaksa, zakres, kontrola ujemna, konfiguracja z bazy i granica
+// zaufania. Dwie warstwy: atrapa gitleaksa (deterministyczne kody) i prawdziwe binarium (gdy jest dostępne:
+// zmienna GITLEAKS_BIN albo gitleaks w PATH; w CI bez binarium test się nie pomija, tylko pada). Dane syntetyczne,
+// sztuczny token powstaje w czasie testu (w źródle testu nie ma żadnego sekretu).
+
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const crypto = require('node:crypto');
+const fs = require('node:fs');
+const path = require('node:path');
+const { spawnSync } = require('node:child_process');
+const h = require('./helpers');
+
+const SCRIPT = path.join(h.REPO_ROOT, '.github', 'standard', 'secret-scan', 'scan.sh').replace(/\\/g, '/');
+const unix = (dir) => dir.replace(/\\/g, '/');
+const SHA = (seed) => h.fakeSha(seed);
+const BASE = SHA('base');
+const HEAD = SHA('head');
+
+function realGitleaks() {
+  if (process.env.GITLEAKS_BIN) return process.env.GITLEAKS_BIN;
+  const found = spawnSync('bash', ['-c', 'command -v gitleaks'], { encoding: 'utf8' });
+  return found.status === 0 ? found.stdout.trim() : null;
+}
+const REAL = realGitleaks();
+const needReal = (t) => {
+  if (REAL !== null) return false;
+  if (process.env.CI) assert.fail('w CI wymagane jest binarium gitleaks (GITLEAKS_BIN)');
+  t.skip('brak binarium gitleaks (ustaw GITLEAKS_BIN); pominięto jawnie');
+  return true;
+};
+
+/** Sztuczny token w formacie wykrywanym przez regułę domyślną (82 znaki po prefiksie), generowany w locie. */
+const fakeToken = () => `github_pat_${crypto.randomBytes(64).toString('base64').replace(/[^A-Za-z0-9]/g, '').padEnd(82, 'x').slice(0, 82)}`;
+
+function bash(args, { env = {}, cwd } = {}) {
+  const result = spawnSync('bash', [SCRIPT, ...args], { encoding: 'utf8', cwd, env: { ...process.env, GITHUB_TOKEN: '', ...env } });
+  return { code: result.status, out: result.stdout, err: result.stderr };
+}
+
+// ---------------------------------------------------------------- warstwa 1: atrapa gitleaksa
+
+/** Atrapa: zapisuje argumenty i wartość GITLEAKS_CONFIG do $FAKE_LOG, kod wg podkomendy (`git` albo `dir`). */
+function makeFake(dir) {
+  const file = path.join(dir, 'gitleaks-fake');
+  fs.writeFileSync(file, [
+    '#!/usr/bin/env bash',
+    'echo "$1|${GITLEAKS_CONFIG:-}|${GITLEAKS_CONFIG_TOML:-}|$*" >> "$FAKE_LOG"',
+    'if [ "$1" = git ]; then exit "${FAKE_GIT_RC:-0}"; fi',
+    'exit "${FAKE_DIR_RC:-42}"',
+    '',
+  ].join('\n'));
+  fs.chmodSync(file, 0o755);
+  return unix(file);
+}
+
+function fakeSetup({ files = {}, scripts = true } = {}) {
+  const dir = h.tmpDir('rs-secret-fake-');
+  const root = path.join(dir, 'root');
+  fs.mkdirSync(root);
+  spawnSync('git', ['init', '-q', root]);
+  for (const [name, content] of Object.entries(files)) h.writeFile(root, name, content);
+  const log = path.join(dir, 'log');
+  fs.writeFileSync(log, '');
+  const base = { GITLEAKS_BIN: makeFake(dir), SCAN_ROOT: unix(root), FAKE_LOG: unix(log) };
+  const lines = () => fs.readFileSync(log, 'utf8').split('\n').filter(Boolean);
+  return { dir, root, base, lines, scripts };
+}
+
+const VALID_TOML = '[extend]\nuseDefault = true\n';
+
+test('--all: czysto przy kodach 0 (skan) i 42 (kontrola), argumenty bez --verbose, z --redact i --exit-code 42', () => {
+  const s = fakeSetup();
+  try {
+    const r = bash(['--all'], { env: s.base });
+    assert.equal(r.code, 0, r.err);
+    assert.match(r.out, /OK: brak sekretów w zakresie --all/);
+    const [scan, control] = s.lines();
+    assert.match(scan, new RegExp(`^git\\|\\|\\|git --redact --no-banner --exit-code 42 --log-opts=--diff-merges=first-parent --all ${s.base.SCAN_ROOT}$`));
+    assert.match(control, /^dir\|\|\|dir \/\S+ --redact --no-banner --exit-code 42$/);
+    assert.ok(!s.lines().join('\n').includes('--verbose'));
+  } finally {
+    h.rmDir(s.dir);
+  }
+});
+
+test('kod 42 skanu to wykrycie (kod 1); kod 1 gitleaksa to błąd narzędzia (kod 2), inne kody też', () => {
+  const s = fakeSetup();
+  try {
+    const leak = bash(['--all'], { env: { ...s.base, FAKE_GIT_RC: '42' } });
+    assert.equal(leak.code, 1);
+    assert.match(leak.err, /WYKRYTO sekret/);
+    for (const rc of ['1', '2', '3', '127', '255']) {
+      const r = bash(['--all'], { env: { ...s.base, FAKE_GIT_RC: rc } });
+      assert.equal(r.code, 2, rc);
+      assert.match(r.err, new RegExp(`gitleaks zakończył się kodem ${rc}`));
+    }
+  } finally {
+    h.rmDir(s.dir);
+  }
+});
+
+test('kontrola ujemna: tylko dokładnie 42 jest zaliczone; atrapa z kodem 1, 0 albo innym to błąd i ma pierwszeństwo przed wykryciem', () => {
+  const s = fakeSetup();
+  try {
+    for (const rc of ['0', '1', '2', '41', '43', '255']) {
+      for (const gitRc of ['0', '42']) {
+        const r = bash(['--all'], { env: { ...s.base, FAKE_DIR_RC: rc, FAKE_GIT_RC: gitRc } });
+        assert.equal(r.code, 2, `dir=${rc} git=${gitRc}`);
+        assert.match(r.err, new RegExp(`kontrola ujemna nie wykryła sztucznego tokenu \\(kod ${rc} zamiast 42\\)`));
+      }
+    }
+  } finally {
+    h.rmDir(s.dir);
+  }
+});
+
+test('konfiguracja: .gitleaks.toml dostaje --config w skanie i w kontroli, .gitleaksignore tylko w skanie; bez plików żadnej z flag', () => {
+  const none = fakeSetup();
+  const both = fakeSetup({ files: { '.gitleaks.toml': VALID_TOML, '.gitleaksignore': `# uzasadnienie\n${SHA('c')}:a.txt:generic-api-key:1\n` } });
+  try {
+    assert.equal(bash(['--all'], { env: none.base }).code, 0);
+    assert.ok(!none.lines().join('\n').includes('--config'));
+    assert.ok(!none.lines().join('\n').includes('--gitleaks-ignore-path'));
+    const r = bash(['--all'], { env: both.base });
+    assert.equal(r.code, 0, r.err);
+    const [scan, control] = both.lines();
+    assert.ok(scan.includes(`--config ${both.base.SCAN_ROOT}/.gitleaks.toml`));
+    assert.ok(scan.includes(`--gitleaks-ignore-path ${both.base.SCAN_ROOT}/.gitleaksignore`));
+    assert.ok(control.includes(`--config ${both.base.SCAN_ROOT}/.gitleaks.toml`));
+    assert.ok(!control.includes('--gitleaks-ignore-path'));
+  } finally {
+    h.rmDir(none.dir);
+    h.rmDir(both.dir);
+  }
+});
+
+test('niedozwolona konfiguracja: kod 2 i gitleaks w ogóle nie jest uruchamiany', () => {
+  for (const files of [{ '.gitleaks.toml': '[extend]\nuseDefault = false\n' }, { '.gitleaks.toml': `${VALID_TOML}regexes = []\n` }, { '.gitleaksignore': 'zle\n' }]) {
+    const s = fakeSetup({ files });
+    try {
+      const r = bash(['--all'], { env: s.base });
+      assert.equal(r.code, 2, JSON.stringify(files));
+      assert.match(r.err, /konfiguracja skanu niedozwolona, skan się nie zaczyna/);
+      assert.deepEqual(s.lines(), []);
+    } finally {
+      h.rmDir(s.dir);
+    }
+  }
+});
+
+test('zmienne GITLEAKS_CONFIG i GITLEAKS_CONFIG_TOML ze środowiska nie dochodzą do gitleaksa', () => {
+  const s = fakeSetup();
+  try {
+    const r = bash(['--all'], { env: { ...s.base, GITLEAKS_CONFIG: 'obca.toml', GITLEAKS_CONFIG_TOML: 'x' } });
+    assert.equal(r.code, 0);
+    for (const line of s.lines()) assert.match(line, /^(git|dir)\|\|\|/);
+  } finally {
+    h.rmDir(s.dir);
+  }
+});
+
+test('argumenty: użycie i niepoprawne wartości to kod 2 bez uruchamiania gitleaksa', () => {
+  const s = fakeSetup();
+  try {
+    const bad = [
+      [], ['--all', 'x'], ['--install', 'x'], ['--nieznany'], ['x'],
+      ['--pr'], ['--pr', '1'], ['--pr', '1', '--base', BASE], ['--pr', '1', '--base', BASE, '--head'],
+      ['--pr', '1', '--head', HEAD, '--base', BASE], ['--pr', '1', '--base', BASE, '--head', HEAD, 'x'],
+      ['--pr', '0', '--base', BASE, '--head', HEAD], ['--pr', 'a', '--base', BASE, '--head', HEAD], ['--pr', '01', '--base', BASE, '--head', HEAD],
+      ['--pr', '1;ls', '--base', BASE, '--head', HEAD],
+      ['--pr', '1', '--base', 'abc', '--head', HEAD], ['--pr', '1', '--base', BASE.toUpperCase(), '--head', HEAD],
+      ['--pr', '1', '--base', BASE, '--head', 'abc'], ['--pr', '1', '--base', BASE, '--head', `${HEAD}0`],
+    ];
+    for (const args of bad) {
+      const r = bash(args, { env: s.base });
+      assert.equal(r.code, 2, args.join(' '));
+      assert.match(r.err, /BŁĄD: /);
+    }
+    assert.deepEqual(s.lines(), []);
+  } finally {
+    h.rmDir(s.dir);
+  }
+});
+
+test('--install przy istniejącym binarium kończy się kodem 0 bez skanu', () => {
+  const s = fakeSetup();
+  try {
+    const r = bash(['--install'], { env: s.base });
+    assert.equal(r.code, 0);
+    assert.deepEqual(s.lines(), []);
+  } finally {
+    h.rmDir(s.dir);
+  }
+});
+
+test('instalacja: nieudane pobranie i niezgodna suma SHA-256 to kod 2 (atrapa curl w PATH)', () => {
+  const s = fakeSetup();
+  const bin = path.join(s.dir, 'bin');
+  fs.mkdirSync(bin);
+  const env = { ...s.base, GITLEAKS_BIN: unix(path.join(s.dir, 'brak', 'gitleaks')), PATH: `${unix(bin)}:${process.env.PATH}` };
+  fs.mkdirSync(path.join(s.dir, 'brak'));
+  const curl = path.join(bin, 'curl');
+  try {
+    fs.writeFileSync(curl, '#!/usr/bin/env bash\necho "$@" >> "$FAKE_LOG"\nexit 22\n');
+    fs.chmodSync(curl, 0o755);
+    const failed = bash(['--install'], { env });
+    assert.equal(failed.code, 2);
+    assert.match(failed.err, /pobranie gitleaksa nie powiodło się/);
+    assert.match(s.lines()[0], /-fsSL --proto =https --tlsv1\.2 --retry 3 -o .*gitleaks_8\.30\.1_linux_x64\.tar\.gz https:\/\/github\.com\/gitleaks\/gitleaks\/releases\/download\/v8\.30\.1\/gitleaks_8\.30\.1_linux_x64\.tar\.gz$/);
+    fs.writeFileSync(curl, '#!/usr/bin/env bash\nwhile [ $# -gt 0 ]; do if [ "$1" = -o ]; then printf podmieniony > "$2"; fi; shift; done\nexit 0\n');
+    const wrong = bash(['--install'], { env });
+    assert.equal(wrong.code, 2);
+    assert.match(wrong.err, /suma SHA-256 gitleaksa niezgodna/);
+  } finally {
+    h.rmDir(s.dir);
+  }
+});
+
+// ---------------------------------------------------------------- repozytorium syntetyczne
+
+const git = (cwd, ...args) => {
+  const result = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=autor.testowy', '-c', 'commit.gpgsign=false', ...args], { cwd, encoding: 'utf8' });
+  assert.equal(result.status, 0, `git ${args.join(' ')}: ${result.stderr}`);
+  return result.stdout.trim();
+};
+
+/**
+ * Repozytorium syntetyczne: `origin` (bare) i klon `work` na gałęzi `main` z jednym czystym commitem. `pr(number, build)`
+ * buduje gałąź z `build(dir)` (commity), publikuje ją jako `refs/pull/<number>/head` w origin i wraca do `main`.
+ */
+function repo() {
+  const dir = h.tmpDir('rs-secret-repo-');
+  const origin = path.join(dir, 'origin.git');
+  const work = path.join(dir, 'work');
+  git(dir, 'init', '-q', '--bare', '-b', 'main', origin);
+  git(dir, 'init', '-q', '-b', 'main', work);
+  git(work, 'remote', 'add', 'origin', unix(origin));
+  const commit = (message, files) => {
+    for (const [name, content] of Object.entries(files)) h.writeFile(work, name, content);
+    git(work, 'add', '-A');
+    git(work, 'commit', '-q', '-m', message);
+    return git(work, 'rev-parse', 'HEAD');
+  };
+  const api = {
+    dir, work, commit, git: (...args) => git(work, ...args),
+    root: unix(work),
+    base: commit('baza', { 'README.txt': 'czysto\n' }),
+    pr(number, build) {
+      git(work, 'checkout', '-q', '-b', `pr${number}`);
+      build(commit);
+      const head = git(work, 'rev-parse', 'HEAD');
+      git(work, 'push', '-q', unix(origin), `HEAD:refs/pull/${number}/head`);
+      git(work, 'checkout', '-q', 'main');
+      git(work, 'branch', '-q', '-D', `pr${number}`);
+      // klon konsumenta nie ma jeszcze obiektów PR: usuwamy je z lokalnego repozytorium (tylko z gałęzi, obiekty zostają
+      // do czasu `git gc`; test pobrania sprawdza, że skan działa po `fetch`, nie że obiektów nie było).
+      return head;
+    },
+    cleanup: () => h.rmDir(dir),
+  };
+  return api;
+}
+
+const realEnv = (r, extra = {}) => ({ GITLEAKS_BIN: REAL, SCAN_ROOT: r.root, ...extra });
+const scanPr = (r, number, head, extra = {}) => bash(['--pr', String(number), '--base', r.base, '--head', head], { env: realEnv(r, extra) });
+
+test('prawdziwe binarium: PR z sekretem to kod 1, wartość sekretu nie trafia do logu (--redact)', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const token = fakeToken();
+    const head = r.pr(1, (commit) => commit('sekret', { 'config.env': `klucz = "${token}"\n` }));
+    const res = scanPr(r, 1, head);
+    assert.equal(res.code, 1, res.err + res.out);
+    assert.ok(!res.out.includes(token) && !res.err.includes(token), 'wartość sekretu w logu');
+    assert.match(res.err, /WYKRYTO sekret/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('prawdziwe binarium: czysty PR to kod 0, a PR bez nowych commitów też', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const head = r.pr(2, (commit) => commit('dokument', { 'doc.txt': 'zwykły tekst\n' }));
+    assert.equal(scanPr(r, 2, head).code, 0);
+    const none = r.pr(3, () => {});
+    assert.equal(scanPr(r, 3, none).code, 0);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('zakres PR: commit z sekretem usuniętym w następnym commicie PR jest wykryty (cała historia PR)', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const head = r.pr(4, (commit) => {
+      commit('dodaje', { 'a.env': `klucz = "${fakeToken()}"\n` });
+      commit('usuwa', { 'a.env': 'pusty\n' });
+    });
+    assert.equal(scanPr(r, 4, head).code, 1);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('zakres PR: sekret wprowadzony w rozwiązaniu konfliktu commitu scalającego jest wykryty (first-parent)', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const token = fakeToken();
+    const head = r.pr(5, (commit) => {
+      commit('pr: zmiana pliku', { 'wspolny.txt': 'wersja pr\n' });
+      r.git('checkout', '-q', '-b', 'boczna', r.base);
+      commit('boczna: zmiana tego samego pliku', { 'wspolny.txt': 'wersja boczna\n' });
+      r.git('checkout', '-q', 'pr5');
+      const merge = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=autor.testowy', 'merge', '--no-commit', '--no-ff', 'boczna'], { cwd: r.work, encoding: 'utf8' });
+      assert.notEqual(merge.status, 0, 'oczekiwano konfliktu');
+      h.writeFile(r.work, 'wspolny.txt', `rozwiązanie = "${token}"\n`);
+      r.git('add', '-A');
+      r.git('commit', '-q', '-m', 'merge z sekretem w rozwiązaniu konfliktu');
+    });
+    const res = scanPr(r, 5, head);
+    assert.equal(res.code, 1, res.err + res.out);
+    assert.ok(!res.out.includes(token));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('zakres: sekret w historii bazy jest poza zakresem PR (kod 0), ale skan --all go wykrywa (kod 1)', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const bad = r.commit('stary sekret', { 'stary.env': `klucz = "${fakeToken()}"\n` });
+    const base = r.commit('po nim', { 'stary.env': 'usuniety\n' });
+    assert.notEqual(bad, base);
+    r.base = base;
+    const head = r.pr(6, (commit) => commit('czysty', { 'nowy.txt': 'x\n' }));
+    assert.equal(scanPr(r, 6, head).code, 0);
+    const all = bash(['--all'], { env: realEnv(r) });
+    assert.equal(all.code, 1, all.err + all.out);
+    assert.match(all.err, /WYKRYTO sekret w zakresie --all/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('zakres: skan --all na czystej historii to kod 0; nowa gałąź bez poprzednika nie psuje zakresu', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    assert.equal(bash(['--all'], { env: realEnv(r) }).code, 0);
+    r.git('checkout', '-q', '--orphan', 'nowa');
+    r.commit('pierwszy commit nowej gałęzi', { 'nowa.txt': 'x\n' });
+    r.git('checkout', '-q', 'main');
+    assert.equal(bash(['--all'], { env: realEnv(r) }).code, 0);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('granica zaufania: PR dopisujący własny wyjątek (.gitleaks.toml, .gitleaksignore) i usuwający workflow nie zmienia wyniku skanu', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const head = r.pr(7, (commit) => {
+      commit('sekret i wyjątki w tym samym PR', {
+        'config.env': `klucz = "${fakeToken()}"\n`,
+        '.gitleaks.toml': '[extend]\nuseDefault = true\n\n[[allowlists]]\npaths = [\n  # PR sam się dopuszcza\n  \'^config\\.env$\',\n]\n',
+        '.gitleaksignore': '# PR sam się dopuszcza\n',
+        '.github/workflows/secret-scan.yml': 'name: usuniety\n',
+      });
+    });
+    const res = scanPr(r, 7, head);
+    assert.equal(res.code, 1, res.err + res.out);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('granica zaufania: obecność .gitleaks.toml tylko w HEAD PR nie jest czytana (konfiguracja z bazy), katalog roboczy nie zawiera plików PR', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const head = r.pr(8, (commit) => commit('tylko konfiguracja', { '.gitleaks.toml': 'regexes = [\'.*\']\n' }));
+    const res = scanPr(r, 8, head);
+    assert.equal(res.code, 0, res.err + res.out);
+    assert.ok(!fs.existsSync(path.join(r.work, '.gitleaks.toml')));
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('HEAD pobrany z refu PR różny od oczekiwanego to kod 2 bez skanu; brak refu też', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const head = r.pr(9, (commit) => commit('x', { 'x.txt': 'x\n' }));
+    const stale = bash(['--pr', '9', '--base', r.base, '--head', r.base], { env: realEnv(r) });
+    assert.equal(stale.code, 2);
+    assert.match(stale.err, new RegExp(`HEAD PR zmienił się po odczycie \\(${head.slice(0, 7)} zamiast ${r.base.slice(0, 7)}\\): brak skanu`));
+    const missing = bash(['--pr', '10', '--base', r.base, '--head', head], { env: realEnv(r) });
+    assert.equal(missing.code, 2);
+    assert.match(missing.err, /pobranie refs\/pull\/10\/head nie powiodło się/);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('kontrola ujemna z konfiguracją konsumenta: wyjątek na ścieżkę względną nie wycisza kontroli (ścieżka kontroli jest bezwzględna), wynik czysto', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    r.commit('konfiguracja konsumenta', { '.gitleaks.toml': '[extend]\nuseDefault = true\n\n[[allowlists]]\npaths = [\n  # błędnie szeroki wyjątek\n  \'^fake\\.env$\',\n]\n' });
+    const res = bash(['--all'], { env: realEnv(r) });
+    assert.equal(res.code, 0, res.err + res.out);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('poprawny wyjątek konsumenta (dokładna ścieżka z komentarzem) działa na skanie, a kontrola ujemna dalej przechodzi', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    r.commit('przykład z udawanym kluczem i wyjątek', {
+      'docs/przyklad.md': `klucz = "${fakeToken()}"\n`,
+      '.gitleaks.toml': '[extend]\nuseDefault = true\n\n[[allowlists]]\npaths = [\n  # przykład w dokumentacji\n  \'^docs/przyklad\\.md$\',\n]\n',
+    });
+    const res = bash(['--all'], { env: realEnv(r) });
+    assert.equal(res.code, 0, res.err + res.out);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('odcisk w .gitleaksignore (commit:plik:reguła:linia) wycisza dokładnie to trafienie', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const bad = r.commit('sekret', { 'a.env': `klucz = "${fakeToken()}"\n` });
+    assert.equal(bash(['--all'], { env: realEnv(r) }).code, 1);
+    r.commit('odcisk', { '.gitleaksignore': `# fałszywy alarm w przykładzie\n${bad}:a.env:github-fine-grained-pat:1\n` });
+    const res = bash(['--all'], { env: realEnv(r) });
+    assert.equal(res.code, 0, res.err + res.out);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('błąd narzędzia na prawdziwym binarium (katalog bez repozytorium Git) to kod 2, nigdy czysto', (t) => {
+  if (needReal(t)) return;
+  const dir = h.tmpDir('rs-secret-nogit-');
+  try {
+    const res = bash(['--all'], { env: { GITLEAKS_BIN: REAL, SCAN_ROOT: unix(dir) } });
+    assert.equal(res.code, 2, res.err + res.out);
+    assert.match(res.err, /SCAN_ROOT nie jest repozytorium Git: brak skanu/);
+  } finally {
+    h.rmDir(dir);
+  }
+});
