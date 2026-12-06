@@ -778,6 +778,18 @@ test('konsument: repozytorium o podobnej nazwie albo innej wielkości liter nie 
   }
 });
 
+test('konsument: GITHUB_REPOSITORY brak, puste, ze spacją albo CRLF to błąd (kod 2), nigdy tryb self', async () => {
+  for (const repo of [undefined, '', ` ${SELF}`, `${SELF} `, `${SELF}\n`, `${SELF}\r\n`, `${SELF}\t`]) {
+    for (const argv of [['check'], ['issue'], ['push']]) {
+      const s = setup({ patch: ZERO_PIN, releases: {} });
+      const { code, out } = await s.run(argv, { GITHUB_REPOSITORY: repo });
+      assert.equal(code, 2, `${JSON.stringify(repo)} ${argv[0]}`);
+      assert.equal(out.includes(SELF_NOTE), false, `${JSON.stringify(repo)} ${argv[0]}`);
+      assert.equal(rawCalls(s), 0, `${JSON.stringify(repo)} ${argv[0]}`);
+    }
+  }
+});
+
 test('reconciler: 404 dla jednego PR z kilku otwartych: ten PR nie dostaje success, pozostałe są przeliczone, kod 2', async () => {
   const bad = h.fakeSha('h2');
   const prs = Object.fromEntries([1, 2, 3].map((n) => [n, pr(h.fakeSha(`h${n}`))]));
