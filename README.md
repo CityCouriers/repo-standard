@@ -435,12 +435,12 @@ Konsument dopisuje `.github/workflows/secret-scan.yml`, `.gitleaks.toml` i `.git
 ### Znane ograniczenia (świadome, ze zgłoszeniami)
 
 - Pliki binarne (UTF-16 z BOM, bajt NUL) są pomijane przez `git log -p`, więc `scan.sh` robi drugi przebieg: każdy dodany albo zmieniony plik binarny w zakresie idzie po usunięciu bajtów NUL na `gitleaks stdin`. Komentarz `gitleaks:allow` w linii jest ignorowany (`--ignore-gitleaks-allow`), a kontrola ujemna sprawdza, że tak jest.
-- Domyślna konfiguracja gitleaksa pomija część ścieżek (m.in. `node_modules/`, `*.svg`, `go.sum`): sekret w takim pliku nie jest wykrywany ([#38](https://github.com/CityCouriers/repo-standard/issues/38)).
-- Gałąź PR ze scaleniem `main`, która ma wyjątek w `.gitleaksignore`, może dać fałszywy `failure`; obejście to rebase ([#39](https://github.com/CityCouriers/repo-standard/issues/39)).
-- Komunikaty commitów, autorzy i tagi nie są skanowane ([#40](https://github.com/CityCouriers/repo-standard/issues/40)).
-- Wyjątek `paths` wyłącza plik na stałe, a pusty komentarz spełnia wymóg uzasadnienia ([#41](https://github.com/CityCouriers/repo-standard/issues/41)).
-- Brak typu `edited`: status zostaje po zmianie gałęzi docelowej PR ([#42](https://github.com/CityCouriers/repo-standard/issues/42)).
-- Opóźnienie `refs/pull/N/head` względem API daje `failure` do nowego commita ([#43](https://github.com/CityCouriers/repo-standard/issues/43)).
+- Domyślna konfiguracja gitleaksa pomija część ścieżek (m.in. `node_modules/`, `*.svg`, `go.sum`): sekret w takim pliku nie jest wykrywany (zgłoszenie #38).
+- Gałąź PR ze scaleniem `main`, która ma wyjątek w `.gitleaksignore`, może dać fałszywy `failure`; obejście to rebase (zgłoszenie #39).
+- Komunikaty commitów, autorzy i tagi nie są skanowane (zgłoszenie #40).
+- Wyjątek `paths` wyłącza plik na stałe, a pusty komentarz spełnia wymóg uzasadnienia (zgłoszenie #41).
+- Brak typu `edited`: status zostaje po zmianie gałęzi docelowej PR (zgłoszenie #42).
+- Opóźnienie `refs/pull/N/head` względem API daje `failure` do nowego commita (zgłoszenie #43).
 
 ### Kontrola ujemna
 
