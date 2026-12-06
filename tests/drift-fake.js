@@ -80,6 +80,9 @@ function treeListing(pr) {
   return [...map].filter(([, entry]) => entry !== null).map(([p, entry]) => ({ path: p, ...entry }));
 }
 
+/** Repozytorium wzorca (tryb self) obsługuje ta sama atrapa: ścieżki tego repozytorium są mapowane na o/r. */
+const norm = (path) => path.split('repos/CityCouriers/repo-standard').join('repos/o/r');
+
 /**
  * Atrapa REST GitHuba w pamięci. `prs`: numer -> { head, base, files: [{filename}], tree: { ścieżka: tekst | {type} } }.
  * `hooks.onGet(path)` i `hooks.onSend(method, path, body)` pozwalają zmieniać stan albo rzucać w trakcie.
@@ -89,7 +92,8 @@ function fakeGitHub({ defaultBranch = 'main', prs = {}, issues = [], hooks = {} 
   const statuses = [];
   const state = { prs, issues: issues.map((issue) => ({ ...issue })), nextIssue: 100, baseTip: BASE_SHA };
   const notFound = (path) => new DriftError(`gh api ${path}: HTTP 404`, { notFound: true });
-  const route = (path) => {
+  const route = (rawPath) => {
+    const path = norm(rawPath);
     log.push(`GET ${path}`);
     if (hooks.onGet) hooks.onGet(path, state);
     let m;
@@ -116,7 +120,8 @@ function fakeGitHub({ defaultBranch = 'main', prs = {}, issues = [], hooks = {} 
   };
   const api = {
     get: (path) => route(path),
-    getAll(path) {
+    getAll(rawPath) {
+      const path = norm(rawPath);
       log.push(`GETALL ${path}`);
       if (hooks.onGet) hooks.onGet(path, state);
       let m;
@@ -127,7 +132,8 @@ function fakeGitHub({ defaultBranch = 'main', prs = {}, issues = [], hooks = {} 
       if (/^repos\/o\/r\/issues\?state=open&labels=/.test(path)) return state.issues.filter((issue) => issue.state === 'open');
       throw new DriftError(`atrapa: nieobsłużona lista ${path}`);
     },
-    send(method, path, body) {
+    send(method, rawPath, body) {
+      const path = norm(rawPath);
       log.push(`${method} ${path}`);
       if (hooks.onSend) hooks.onSend(method, path, body, state);
       let m;

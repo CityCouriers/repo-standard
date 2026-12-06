@@ -673,3 +673,117 @@ test('pr: plik parametrów jako dowiązanie: stan failure', async () => {
   await s.run(['pr'], { PR_NUMBER: '1' });
   assert.deepEqual(s.gh.statuses.map((status) => status.state), ['pending', 'failure']);
 });
+
+// ------------------------------------------------------------------ tryb self: repozytorium wzorca (#36)
+
+const SELF = 'CityCouriers/repo-standard';
+const ZERO_PIN = { standard: { version: 'v0.0.0', sha: '0'.repeat(40) } };
+const SELF_NOTE = 'repozytorium wzorca: kontrola rozjazdu konsumenta nie dotyczy (N/A); własne pliki pilnuje check --self';
+const rawCalls = (s) => s.net.calls.length;
+
+test('self: pin zerowy i pin prawdziwego wydania: wszystkie cztery polecenia to N/A, kod 0, bez żądania do raw', async () => {
+  for (const [name, patch, releases] of [['pin zerowy', ZERO_PIN, {}], ['pin wydania', undefined, undefined]]) {
+    for (const argv of [['pr'], ['push'], ['check'], ['issue']]) {
+      const s = setup({ prs: { 1: pr(HEAD) }, patch, releases });
+      const { code, out } = await s.run(argv, { GITHUB_REPOSITORY: SELF, PR_NUMBER: '1' });
+      assert.equal(code, 0, `${name} ${argv[0]}`);
+      assert.ok(out.includes(SELF_NOTE), `${name} ${argv[0]}: ${out}`);
+      assert.equal(rawCalls(s), 0, `${name} ${argv[0]}`);
+      assert.equal(s.gh.log.some((line) => line.includes('/contents/') || line.includes('/git/trees/')), false, `${name} ${argv[0]}`);
+    }
+  }
+});
+
+test('self: pr zapisuje pending, potem success z opisem N/A na HEAD odczytanym z API', async () => {
+  const s = setup({ prs: { 1: pr(HEAD) }, patch: ZERO_PIN, releases: {} });
+  await s.run(['pr'], { GITHUB_REPOSITORY: SELF, PR_NUMBER: '1' });
+  assert.deepEqual(s.gh.statuses.map((status) => [status.sha, status.state, status.description]), [
+    [HEAD, 'pending', `kontrola w toku (baza ${short(f.BASE_SHA)})`],
+    [HEAD, 'success', 'repozytorium wzorca: kontrola rozjazdu konsumenta nie dotyczy (N/A)'],
+  ]);
+});
+
+test('self: push nie przelicza statusów otwartych PR (reconciler wyłączony), tytuł N/A', async () => {
+  const s = setup({ prs: heads(3), patch: ZERO_PIN, releases: {} });
+  const { code, out } = await s.run(['push'], { GITHUB_REPOSITORY: SELF });
+  assert.equal(code, 0);
+  assert.deepEqual(s.gh.statuses, []);
+  assert.equal(s.gh.log.some((line) => line.startsWith('POST') || line.startsWith('GETALL')), false);
+  assert.ok(out.includes('repozytorium wzorca: reconciler nie przelicza statusów (kontrola PR to N/A)'), out);
+  assert.match(out, /^## standard-drift push \(/m);
+  assert.match(out, /^## standard-drift \(repozytorium wzorca\): N\/A$/m);
+});
+
+test('self: check i issue nie mówią o zgodności plików; issue bez zgłoszenia nic nie zakłada', async () => {
+  const s = setup({ patch: ZERO_PIN, releases: {} });
+  const check = await s.run(['check'], { GITHUB_REPOSITORY: SELF });
+  assert.equal(check.out.includes('pliki zgodne z manifestem'), false);
+  assert.match(check.out, /^## standard-drift \(repozytorium wzorca\): N\/A$/m);
+  const issue = await s.run(['issue'], { GITHUB_REPOSITORY: SELF });
+  assert.match(issue.out, /^## standard-drift zgłoszenie: N\/A$/m);
+  assert.ok(issue.out.includes(SELF_NOTE));
+  assert.equal(s.gh.log.some((line) => line.startsWith('POST')), false);
+});
+
+test('self: issue nie zamyka ani nie rusza otwartego zgłoszenia automatu i nie pyta o zgłoszenia', async () => {
+  const s = setup({ patch: ZERO_PIN, releases: {}, issues: [BOT_ISSUE(7, 'treść')] });
+  const { code } = await s.run(['issue'], { GITHUB_REPOSITORY: SELF });
+  assert.equal(code, 0);
+  assert.equal(s.gh.state.issues[0].state, 'open');
+  assert.equal(s.gh.state.issues[0].comments, undefined);
+  assert.equal(s.gh.log.some((line) => line.includes('/issues')), false);
+});
+
+test('self: baza przesunięta w trakcie pr nie zostawia pending: wynik N/A jest stały i zapisany', async () => {
+  const s = setup({
+    prs: { 1: pr(HEAD) }, patch: ZERO_PIN, releases: {},
+    hooks: { onGet: (path, state) => { if (path === 'repos/o/r/pulls/1') state.baseTip = h.fakeSha('nowsza-baza'); } },
+  });
+  const { code, out } = await s.run(['pr'], { GITHUB_REPOSITORY: SELF, PR_NUMBER: '1' });
+  assert.equal(code, 0);
+  assert.deepEqual(s.gh.statuses.map((status) => status.state), ['pending', 'success']);
+  assert.equal(out.includes('baza przesunęła się'), false);
+  assert.equal(s.gh.log.includes('GET repos/o/r/git/ref/heads/main'), false);
+});
+
+test('self: rozpoznanie z GITHUB_REPOSITORY, nie z danych: plik parametrów nie ma znaczenia', async () => {
+  const s = setup({ patch: { ...ZERO_PIN, drift: { strict: true } }, releases: {} });
+  const { code, out } = await s.run(['check'], { GITHUB_REPOSITORY: SELF });
+  assert.equal(code, 0);
+  assert.ok(out.includes(SELF_NOTE));
+  const broken = setup({ releases: {} });
+  fs.writeFileSync(`${broken.workspace}/${P}`, 'to nie jest json');
+  assert.equal((await broken.run(['check'], { GITHUB_REPOSITORY: SELF })).code, 0);
+});
+
+test('konsument: pin zerowy i nieistniejące wydanie to nadal błąd (kod 2) dla pr, push, check i issue', async () => {
+  for (const argv of [['push'], ['check'], ['issue']]) {
+    const s = setup({ patch: ZERO_PIN, releases: {} });
+    const { code, out } = await s.run(argv);
+    assert.equal(code, 2, argv[0]);
+    assert.match(out, /standard-drift: przerwano/, argv[0]);
+  }
+  const s = setup({ prs: { 1: pr(HEAD) }, patch: ZERO_PIN, releases: {} });
+  const { code } = await s.run(['pr'], { PR_NUMBER: '1' });
+  assert.equal(code, 2);
+  assert.deepEqual(s.gh.statuses.map((status) => status.state), ['pending', 'failure']);
+});
+
+test('konsument: repozytorium o podobnej nazwie albo innej wielkości liter nie jest repozytorium wzorca', async () => {
+  for (const repo of ['CityCouriers/repo-standard-x', 'CityCouriers/repo-standar', 'citycouriers/repo-standard', 'Other/repo-standard', `${SELF}2`]) {
+    const s = setup({ patch: ZERO_PIN, releases: {} });
+    const { code, out } = await s.run(['check'], { GITHUB_REPOSITORY: repo });
+    assert.equal(code, 2, repo);
+    assert.equal(out.includes(SELF_NOTE), false, repo);
+  }
+});
+
+test('reconciler: 404 dla jednego PR z kilku otwartych: ten PR nie dostaje success, pozostałe są przeliczone, kod 2', async () => {
+  const bad = h.fakeSha('h2');
+  const prs = Object.fromEntries([1, 2, 3].map((n) => [n, pr(h.fakeSha(`h${n}`))]));
+  const s = setup({ prs, hooks: { onGet: (path) => { if (path.includes(`/git/trees/${bad}`)) throw new DriftError(`gh api ${path}: HTTP 404`, { notFound: true }); } } });
+  const { code } = await s.run(['push']);
+  assert.equal(code, 2);
+  assert.deepEqual(s.gh.statuses.filter((status) => status.sha === bad).map((status) => status.state), ['pending', 'failure']);
+  assert.equal(s.gh.statuses.filter((status) => status.state === 'success').length, 2);
+});
