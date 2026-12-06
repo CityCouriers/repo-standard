@@ -561,6 +561,8 @@ test('wejścia: CRLF w zmienionym pliku (dopisany token wykryty, dopisek obok st
       putBytes(r, 'node_modules/p/crlf.env', Buffer.from(`${old}zwykła linia\r\n`));
       fs.rmSync(path.join(r.work, 'node_modules/p/usun.env'));
       commit('dopisek obok starego tokenu i usunięcie pliku', {});
+      // tryb w indeksie i w katalogu roboczym muszą być zgodne (Linux liczy tryb pliku, Windows nie)
+      fs.chmodSync(path.join(r.work, 'node_modules/p/tryb.env'), 0o755);
       r.git('update-index', '--chmod=+x', 'node_modules/p/tryb.env');
       r.git('commit', '-q', '-m', 'zmiana trybu');
     });
