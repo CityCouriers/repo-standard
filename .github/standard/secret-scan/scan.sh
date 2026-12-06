@@ -85,29 +85,58 @@ ignore_args=()
   --log-opts="--diff-merges=first-parent $scope" "$ROOT"
 scan_rc=$?
 
-# `git log -p` pomija pliki, które Git uznaje za binarne (UTF-16 z BOM z PowerShella 5.1, bajt NUL), więc gitleaks ich nie
-# widzi. Drugi przebieg: każdy dodany albo zmieniony plik binarny w zakresie, po usunięciu bajtów NUL, idzie na `gitleaks stdin`
-# (UTF-16 z tekstem ASCII staje się czytelny). Błąd odczytu albo narzędzia to kod 2, nigdy „czysto".
-binary_pass() {
-  local line commit="" path rc found=0 stats
+# Drugi przebieg po plikach, których pierwszy przebieg może nie widzieć: (1) `git log -p` pomija pliki, które Git uznaje
+# za binarne (UTF-16 z BOM z PowerShella 5.1, bajt NUL); (2) domyślna konfiguracja gitleaksa wyłącza całe ścieżki
+# (node_modules, svg, go.sum, pliki blokad i inne), a autor PR może nazwać plik zgodnie z takim wyjątkiem. `gitleaks stdin`
+# nie zna ścieżki, więc jej wyjątki nie działają: plik binarny idzie w całości po usunięciu bajtów NUL (UTF-16 z tekstem
+# ASCII staje się czytelny), plik tekstowy jako zmienione linie (`git show -U0`, jak w pierwszym przebiegu). Pary
+# (commit, plik) objęte wyjątkami zaufanej konfiguracji (`commits`, `paths`, odciski w .gitleaksignore) są pomijane,
+# żeby udokumentowany wyjątek działał tak samo w obu przebiegach. Błąd odczytu albo narzędzia to kod 2, nigdy „czysto".
+excepted_commits=""; excepted_paths=""; excepted_pairs=""
+if [ -f "$ROOT/.gitleaks.toml" ]; then
+  excepted_commits="$(grep -oE "^[[:space:]]*'[0-9a-f]{40}'" "$ROOT/.gitleaks.toml" | tr -d "[:space:]'")"
+  excepted_paths="$(grep -oE "^[[:space:]]*'\^[^']+\\$'" "$ROOT/.gitleaks.toml" | sed -e "s/^[[:space:]]*'^//" -e "s/\\$'\$//" -e 's/\\\./\./g')"
+fi
+if [ -f "$ROOT/.gitleaksignore" ]; then
+  excepted_pairs="$(grep -vE '^[[:space:]]*(#|$)' "$ROOT/.gitleaksignore" | awk -F: '{print $1 ":" $2}')"
+fi
+is_excepted() {
+  local commit="$1" path="$2"
+  if [ -n "$excepted_commits" ] && printf '%s\n' "$excepted_commits" | grep -Fxq -- "$commit"; then return 0; fi
+  if [ -n "$excepted_paths" ] && printf '%s\n' "$excepted_paths" | grep -Fxq -- "$path"; then return 0; fi
+  if [ -n "$excepted_pairs" ] && printf '%s\n' "$excepted_pairs" | grep -Fxq -- "$commit:$path"; then return 0; fi
+  return 1
+}
+content_pass() {
+  local line commit="" path rc found=0 stats binary last
   git -C "$ROOT" rev-parse --verify -q HEAD >/dev/null 2>&1 || return 0
   while IFS= read -r line; do
     case "$line" in
       "C "*) commit="${line#C }"; continue ;;
     esac
+    [ -n "$line" ] || continue
     stats="${line%%$'\t'*}"; path="${line#*$'\t'}"
-    [ "$stats" = "-" ] && [ "${path%%$'\t'*}" = "-" ] || continue
+    binary=0
+    if [ "$stats" = "-" ] && [ "${path%%$'\t'*}" = "-" ]; then binary=1; fi
     path="${path#*$'\t'}"
-    git -C "$ROOT" show "$commit:$path" 2>/dev/null | tr -d '\0' \
-      | "$GITLEAKS_BIN" stdin "${config_args[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 >/dev/null 2>&1
-    rc=("${PIPESTATUS[@]}")
-    [ "${rc[0]}" -eq 0 ] || die "odczyt pliku binarnego z commita ${commit:0:7} nie powiódł się"
-    case "${rc[2]}" in 0) ;; 42) found=1 ;; *) die "gitleaks (plik binarny) zakończył się kodem ${rc[2]}" ;; esac
+    if is_excepted "$commit" "$path"; then continue; fi
+    if [ "$binary" -eq 1 ]; then
+      git -C "$ROOT" show "$commit:$path" 2>/dev/null | tr -d '\0' \
+        | "$GITLEAKS_BIN" stdin "${config_args[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 >/dev/null 2>&1
+      rc=("${PIPESTATUS[@]}")
+    else
+      git -C "$ROOT" show -U0 --format= --no-renames --diff-merges=first-parent "$commit" -- "$path" 2>/dev/null \
+        | "$GITLEAKS_BIN" stdin "${config_args[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 >/dev/null 2>&1
+      rc=("${PIPESTATUS[@]}")
+    fi
+    [ "${rc[0]}" -eq 0 ] || die "odczyt pliku z commita ${commit:0:7} nie powiódł się"
+    last="${rc[${#rc[@]}-1]}"
+    case "$last" in 0) ;; 42) found=1 ;; *) die "gitleaks (drugi przebieg) zakończył się kodem $last" ;; esac
   done < <(git -C "$ROOT" -c core.quotepath=off log --diff-merges=first-parent --no-renames --diff-filter=AM --numstat --format='C %H' $scope)
   return $found
 }
 if [ "$scan_rc" -eq 0 ]; then
-  binary_pass || scan_rc=42
+  content_pass || scan_rc=42
 fi
 
 control_dir="$(mktemp -d)" || die "brak katalogu tymczasowego"

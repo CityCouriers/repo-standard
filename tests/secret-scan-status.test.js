@@ -8,6 +8,7 @@ const path = require('node:path');
 const h = require('./helpers');
 const f = require('./drift-fake');
 const scan = require('../.github/standard/secret-scan/scan_status');
+const status = require('../.github/standard/drift/commit_status');
 
 // Gdyby wstrzyknięty `runScan` został pominięty, prawdziwy `scan.sh` ma natychmiast paść (nie jest repozytorium Git,
 // gitleaks to istniejący plik wykonywalny), a nie pobierać gitleaksa z sieci: testy nie wychodzą do sieci.
@@ -102,7 +103,7 @@ test('report: success tylko przy wyniku scan success, zapis na HEAD ze start z n
   assert.equal(r.code, 0);
   assert.deepEqual(states(r.gh), [[HEAD, CTX, 'success']]);
   assert.equal(r.gh.statuses[0].description, `brak sekretów (HEAD ${HEAD.slice(0, 7)}, baza ${BASE.slice(0, 7)}, przebieg 4242)`);
-  assert.deepEqual(r.gh.log, ['GET repos/o/r/pulls/1', `POST repos/o/r/statuses/${HEAD}`]);
+  assert.deepEqual(r.gh.log, ['GET repos/o/r/pulls/1', 'GET repos/o/r', 'GET repos/o/r/git/ref/heads/main', `POST repos/o/r/statuses/${HEAD}`]);
   assert.match(r.out, new RegExp(`^## secret-scan PR 1 \\(${HEAD.slice(0, 7)}\\): success\\n- brak sekretów`));
 });
 
@@ -338,6 +339,29 @@ test('komunikaty start i report: dokładne tytuły i linie', async () => {
   assert.equal(skipped.out, '## secret-scan PR 1\n- wynik skanu: skipped: status zostaje pending (nie jest sukcesem)');
   const badStart = await run(['report'], { env: { ...REPORT_ENV, START_RESULT: 'failure' } });
   assert.equal(badStart.out, '## secret-scan PR 1\n- job start: failure: wynik nie zapisany, status zostaje bez zmian (pending albo brak)');
+});
+
+test('report: stary report po przesunięciu bazy nie nadpisuje pending ani nowszego failure z reconcilera (success i failure)', async () => {
+  for (const scanResult of ['success', 'failure']) {
+    const gh = f.fakeGitHub({ prs: { 1: pr(HEAD) } });
+    // reconciler po nowym pushu: najpierw pending na HEAD, potem wynik przeliczenia po nowej bazie
+    gh.state.baseTip = h.fakeSha('newer-base');
+    status.setStatus(gh.api, f.REPO, HEAD, CTX, 'pending', 'przeliczanie po zmianie bazy');
+    status.setStatus(gh.api, f.REPO, HEAD, CTX, 'failure', 'wykryto sekret (po nowej bazie)');
+    const before = states(gh);
+    const r = await run(['report'], { env: { ...REPORT_ENV, SCAN_RESULT: scanResult }, gh });
+    assert.equal(r.code, 0);
+    assert.deepEqual(states(gh), before, 'spóźniony report starej bazy niczego nie zapisuje');
+    assert.equal(r.out, `## secret-scan PR 1
+- baza przesunęła się po starcie (${short(BASE)}): wynik nie zapisany, status zostaje bez zmian (pending albo wynik przeliczenia po zmianie bazy)`);
+  }
+});
+
+test('report: błąd odczytu bazy to kod 2 i brak zapisu (nigdy success)', async () => {
+  const gh = f.fakeGitHub({ prs: { 1: pr(HEAD) }, hooks: { onGet: (p) => { if (p.includes('git/ref/heads')) throw new Error('ref niedostępny'); } } });
+  const r = await run(['report'], { env: REPORT_ENV, gh });
+  assert.equal(r.code, 2);
+  assert.deepEqual(gh.statuses, []);
 });
 
 test('report: HEAD zmieniony w trakcie biegu ma własny komunikat z tytułem', async () => {

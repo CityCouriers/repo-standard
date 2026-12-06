@@ -538,7 +538,7 @@ test('atrapa: drugi przebieg woła gitleaks stdin z flagami i dla plików binarn
     const ok = bash(['--all'], { env: s.base });
     assert.equal(ok.code, 0, ok.err);
     const calls = s.lines().filter((line) => line.startsWith('stdin|'));
-    assert.equal(calls.length, 1, 'jeden plik binarny, jedno wywołanie');
+    assert.equal(calls.length, 2, 'plik binarny i plik tekstowy: po jednym wywołaniu');
     assert.match(calls[0], /^stdin\|\|\|stdin --ignore-gitleaks-allow --redact --no-banner --exit-code 42$/);
     for (const [rc, expected] of [['42', 1], ['1', 2], ['3', 2]]) {
       const r = bash(['--all'], { env: { ...s.base, FAKE_STDIN_RC: rc } });
@@ -546,6 +546,63 @@ test('atrapa: drugi przebieg woła gitleaks stdin z flagami i dla plików binarn
     }
   } finally {
     h.rmDir(s.dir);
+  }
+});
+
+test('obejście: sekret w ścieżce wyłączonej przez domyślną konfigurację gitleaksa (node_modules, svg, go.sum, plik blokady, vendor) jest wykryty', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const paths = ['node_modules/pakiet/a.env', 'grafika/d.svg', 'go.sum', 'package-lock.json', 'vendor/github.com/x/y.go', 'sub/gradlew'];
+    let number = 50;
+    for (const name of paths) {
+      const token = fakeToken();
+      const head = r.pr(number, (commit) => commit(`sekret w ${name}`, { [name]: `klucz = "${token}"
+` }));
+      const res = scanPr(r, number, head);
+      assert.equal(res.code, 1, `${name}: ${res.err}${res.out}`);
+      assert.ok(!res.out.includes(token) && !res.err.includes(token), name);
+      number += 1;
+    }
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('drugi przebieg czyta tylko zmienione linie: stary sekret w niezmienionej części pliku z wyłączonej ścieżki nie daje trafienia', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    r.commit('stary sekret w node_modules', { 'node_modules/p/a.env': `klucz = "${fakeToken()}"
+` });
+    r.base = r.git('rev-parse', 'HEAD');
+    const head = r.pr(60, (commit) => commit('dopisuje zwykła linię', { 'node_modules/p/a.env': `${fs.readFileSync(path.join(r.work, 'node_modules/p/a.env'), 'utf8')}zwykła linia
+` }));
+    const res = scanPr(r, 60, head);
+    assert.equal(res.code, 0, res.err + res.out);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('wyjątek ścieżkowy zaufanej konfiguracji (paths) działa też w drugim przebiegu; ta sama treść w innej ścieżce jest wykryta', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    r.commit('konfiguracja', { '.gitleaks.toml': ['[extend]', 'useDefault = true', '', '[[allowlists]]', 'description = "przykład z atrapą"', 'paths = [', '  # dokumentacja z sztucznym tokenem', String.raw`  '^docs/przyklad\.env$',`, ']', ''].join('\n') });
+    r.base = r.git('rev-parse', 'HEAD');
+    const allowed = r.pr(70, (commit) => commit('wyjątek ścieżkowy', { 'docs/przyklad.env': `klucz = "${fakeToken()}"
+`, 'node_modules/p/x.txt': 'zwykły tekst\n' }));
+    const res = scanPr(r, 70, allowed);
+    assert.equal(res.code, 0, res.err + res.out);
+    const other = r.pr(71, (commit) => commit('ta sama treść gdzie indziej', { 'docs/inny.env': `klucz = "${fakeToken()}"
+` }));
+    assert.equal(scanPr(r, 71, other).code, 1);
+    const hidden = r.pr(72, (commit) => commit('ukryte w node_modules', { 'node_modules/docs/przyklad.env': `klucz = "${fakeToken()}"
+` }));
+    assert.equal(scanPr(r, 72, hidden).code, 1, 'wyjątek dotyczy dokładnej ścieżki, nie końcówki');
+  } finally {
+    r.cleanup();
   }
 });
 

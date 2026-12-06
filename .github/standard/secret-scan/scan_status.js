@@ -101,7 +101,11 @@ async function runReport(ctx) {
   const description = state === 'success'
     ? `brak sekretów (HEAD ${short(head)}, baza ${short(base)}, przebieg ${runId})`
     : `wykryto sekret albo błąd skanu (HEAD ${short(head)}, baza ${short(base)}, przebieg ${runId})`;
-  const outcome = await status.guardedResult(ctx.api, ctx.repo, number, head, CONTEXT, async () => ({ state, description, code: 0 }));
+  const outcome = await status.guardedResult(ctx.api, ctx.repo, number, head, CONTEXT, async () => ({ state, description, code: 0 }), { isCurrent: () => baseIsCurrent(ctx, base) });
+  if (outcome.stale) {
+    report(`secret-scan PR ${number}`, [`baza przesunęła się po starcie (${short(base)}): wynik nie zapisany, status zostaje bez zmian (pending albo wynik przeliczenia po zmianie bazy)`], ctx.env);
+    return 0;
+  }
   if (!outcome.written) {
     report(`secret-scan PR ${number}`, [`HEAD zmienił się w trakcie biegu (${short(head)} na ${short(outcome.current)}): wynik nie zapisany`], ctx.env);
     return 0;
@@ -112,11 +116,11 @@ async function runReport(ctx) {
 
 // ---------------------------------------------------------------- reconciler
 
-/** Czy czubek domyślnej gałęzi nadal jest commitem, dla którego biegnie ten przebieg (GITHUB_SHA). */
-function baseIsCurrent(ctx) {
+/** Czy czubek domyślnej gałęzi nadal jest podanym SHA bazy (dla `report`: BASE_SHA ze `start`, dla reconcilera: GITHUB_SHA). */
+function baseIsCurrent(ctx, base) {
   const info = ctx.api.get(`repos/${ctx.repo}`);
   const tip = ctx.api.get(`repos/${ctx.repo}/git/ref/heads/${encodeURIComponent(info.default_branch)}`);
-  return tip.object.sha === ctx.env.GITHUB_SHA;
+  return tip.object.sha === base;
 }
 
 /** Ponowny skan pary (HEAD PR, nowa baza): `scan.sh` zwraca 0 czysto, 1 sekret, inny kod to błąd (status `failure`, kod 2). */
@@ -128,7 +132,7 @@ async function recomputePr(ctx, number, base) {
     if (rc === 1) return { state: 'failure', description: `wykryto sekret (HEAD ${short(head)}, baza ${short(base)})`, lines: ['scan.sh: kod 1'], code: 0 };
     return { state: 'failure', description: `błąd skanu (HEAD ${short(head)}, baza ${short(base)})`, lines: [`scan.sh: kod ${rc}`], code: 2 };
   };
-  const outcome = await status.guardedResult(ctx.api, ctx.repo, number, head, CONTEXT, compute, { isCurrent: () => baseIsCurrent(ctx) });
+  const outcome = await status.guardedResult(ctx.api, ctx.repo, number, head, CONTEXT, compute, { isCurrent: () => baseIsCurrent(ctx, base) });
   if (outcome.stale) report(`secret-scan PR ${number}`, [`baza przesunęła się w trakcie biegu (${short(base)}): wynik nie zapisany, status zostaje pending`], ctx.env);
   else if (!outcome.written) report(`secret-scan PR ${number}`, [`HEAD zmienił się w trakcie biegu (${short(head)} na ${short(outcome.current)}): wynik nie zapisany`], ctx.env);
   else report(`secret-scan PR ${number} (${short(head)}): ${outcome.result.state}`, outcome.result.lines, ctx.env);
