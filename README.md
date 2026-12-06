@@ -426,36 +426,21 @@ Po `push` na domyślną gałąź job `reconcile` ma dwa kroki: (1) `pending` na 
 
 Poza manifestem konsument może mieć `.gitleaks.toml` (opcjonalny) i `.gitleaksignore`. `validate-config.js` czyta je z domyślnej gałęzi i działa jak lista dozwolonych konstrukcji: wszystko inne to kod 2 i skan się nie zaczyna.
 
-- `.gitleaks.toml`: zwykły plik (nie katalog, nie dowiązanie), z `[extend]` i `useDefault = true` (bez tego konfiguracja cicho wyłącza reguły domyślne). Dozwolone bloki `[[allowlists]]`, a w nich wyłącznie `description`, `paths` i `commits`. Wpis `paths` to dokładna ścieżka pliku w postaci `'^ścieżka\.rozszerzenie
-- `review-gate` i `standard-drift` biegną na `pull_request_target` z kodem z domyślnej gałęzi. HEAD PR jest wyłącznie danymi, nigdy nie jest wykonywany.
-- Zaufane wartości `standard.version`, `standard.sha` i ścieżkę manifestu weryfikator czyta z pliku parametrów na domyślnej gałęzi (SHA bazy PR), nie z HEAD PR.
-- Aktualizacja wzorca to osobna operacja: nowy SHA obowiązuje dla PR tylko wtedy, gdy jest commitem tagu wydania tego repozytorium nowszego niż wersja bazy, a werdykt audytu zawiera linię `Wzorzec: <wersja> <pełny SHA>`.
-- Podpis z dopiskiem roli jest ważny tylko w ostatniej niepustej linii, a strona musi zgadzać się z aplikacją, przez którą powstał komentarz. To protokół, nie dowód kryptograficzny: wszystko idzie z jednego konta.
-
-## Runnery
-
-Każdy workflow wyzwalany przez `pull_request` albo `pull_request_target` ma `runs-on` jako literalną etykietę runnera GitHub-hosted. Własne runnery mają być niedostępne dla kodu PR (wymóg wobec ustawień organizacji, którego to repozytorium samo nie weryfikuje); wolno je wskazać tylko w workflow wyzwalanych zdarzeniami z kodem z domyślnej gałęzi. Kontrola polityki w repozytorium jest warstwą dodatkową; barierą prewencyjną są ustawienia grup runnerów w organizacji ([Secure use](https://docs.github.com/en/actions/reference/security/secure-use)).
-
-## Adopcja (po wydaniu `v1.0.0`)
-
-1. Skopiuj wydanie: raz pobierz ręcznie `.github/standard/standard_sync.js` i `.github/standard/common/params.js` z wydania po pełnym SHA commita (sprawdź sumy z `manifest.json`), a potem uruchom `node .github/standard/standard_sync.js apply --version v1.0.0`; skrypt zastąpi te pliki zweryfikowanymi.
-2. Uzupełnij `.github/repo-standard.json` (daty aktywacji, listy jobów strażnika, dodatkowe ścieżki bramki przeglądu, `drift.strict`).
-3. Dopisz do ochrony domyślnej gałęzi wymagane kontrole `quality-gate`, `review-gate` i `secret-scan`. Kontrolę `standard-drift` dopisujesz jako wymaganą dopiero po wynikach pilota i na osobną decyzję właściciela; do tego czasu jest informacyjna.
-4. Włącz `standard-drift.yml` i sprawdź, że kontrola jest zielona na czystej kopii.
-5. Dodaj do konsumenta `.gitattributes` z wpisem `* text=auto eol=lf` (jak tutaj); bez niego checkout z końcami CRLF na Windows zepsuje sumy `exact`.
-
-Adopcję wykonuje jedna sesja agenta na jedno repozytorium, na zlecenie koordynatora, w jednym PR (Draft) „Adopcja wzorca vX.Y.Z”, z własnym audytem konsumenta. Jeśli konsument miał wcześniej własną kopię elementu, PR usuwa ją i opisuje różnice zachowania (było/jest); lepsze zachowanie starej kopii to zgłoszenie do wzorca, nie lokalna łata. Zmiany ustawień ochrony gałęzi wykonuje właściciel, PR je tylko opisuje. W opisie PR: `check` kod 0 na czystym checkoucie i, dla repozytorium publicznego, wynik skanu prywatności z liczbą trafień.
-
-## Zasady tego repozytorium
-
-- Repozytorium jest publiczne. Nie ma w nim danych klientów ani kandydatów, nazw klientów, danych osobowych, kluczy, domen wewnętrznych, identyfikatorów instalacji ani odnośników do prywatnych zasobów. Testy używają wyłącznie danych syntetycznych.
-- Od ustawienia ochrony domyślnej gałęzi każda zmiana idzie przez PR z audytem strony przeciwnej; zmiana plików bramek wymaga jawnej akceptacji w werdykcie.
-- Licencja: [MIT](LICENSE). Narzędzia pobierane w trakcie pracy (gitleaks, actionlint, release-drafter) nie wchodzą do repozytorium: [THIRD_PARTY.md](THIRD_PARTY.md).
-` (cudzysłów pojedynczy, ścieżka z liter, cyfr, `_`, `-`, `/` i `\.`; gitleaks traktuje `paths` jako wyrażenia regularne dopasowywane bez zakotwiczenia, więc kotwice są wymagane). Wpis `commits` to pełne SHA. Każdy wpis stoi w osobnej linii, a linia bezpośrednio przed nim to komentarz uzasadnienia. Zakazane: `regexes`, `stopwords`, `condition`, `targetRules`, `[[rules]]`, `[allowlist]` i wszystko inne.
+- `.gitleaks.toml`: zwykły plik (nie katalog, nie dowiązanie), z `[extend]` i `useDefault = true` (bez tego konfiguracja cicho wyłącza reguły domyślne). Dozwolone bloki `[[allowlists]]`, a w nich wyłącznie `description`, `paths` i `commits`. Wpis `paths` to dokładna ścieżka pliku w postaci `'^ścieżka\.rozszerzenie$'` (cudzysłów pojedynczy, ścieżka z liter, cyfr, `_`, `-`, `/` i `\.`; gitleaks traktuje `paths` jako wyrażenia regularne dopasowywane bez zakotwiczenia, więc kotwice są wymagane). Wpis `commits` to pełne SHA. Każdy wpis stoi w osobnej linii, a linia bezpośrednio przed nim to komentarz uzasadnienia. Zakazane: `regexes`, `stopwords`, `condition`, `targetRules`, `[[rules]]`, `[allowlist]` i wszystko inne.
 - `.gitleaksignore`: zwykły plik; każda linia to komentarz, pusta albo odcisk `pełne-SHA:plik:reguła:numer`, a linia bezpośrednio przed odciskiem to komentarz uzasadnienia. Odcisk bez SHA commitu jest odrzucany (obejmowałby każdy commit).
 - Walidator jest minimalnym skanerem linii, nie parserem TOML (Node nie ma wbudowanego modułu TOML, a zależności są zakazane).
 
 Konsument dopisuje `.github/workflows/secret-scan.yml`, `.gitleaks.toml` i `.gitleaksignore` do `review_gate.protected_paths` swojego pliku parametrów; nowych pól parametrów nie ma.
+
+### Znane ograniczenia (świadome, ze zgłoszeniami)
+
+- Pliki binarne (UTF-16 z BOM, bajt NUL) są pomijane przez `git log -p`, więc `scan.sh` robi drugi przebieg: każdy dodany albo zmieniony plik binarny w zakresie idzie po usunięciu bajtów NUL na `gitleaks stdin`. Komentarz `gitleaks:allow` w linii jest ignorowany (`--ignore-gitleaks-allow`), a kontrola ujemna sprawdza, że tak jest.
+- Domyślna konfiguracja gitleaksa pomija część ścieżek (m.in. `node_modules/`, `*.svg`, `go.sum`): sekret w takim pliku nie jest wykrywany ([#38](https://github.com/CityCouriers/repo-standard/issues/38)).
+- Gałąź PR ze scaleniem `main`, która ma wyjątek w `.gitleaksignore`, może dać fałszywy `failure`; obejście to rebase ([#39](https://github.com/CityCouriers/repo-standard/issues/39)).
+- Komunikaty commitów, autorzy i tagi nie są skanowane ([#40](https://github.com/CityCouriers/repo-standard/issues/40)).
+- Wyjątek `paths` wyłącza plik na stałe, a pusty komentarz spełnia wymóg uzasadnienia ([#41](https://github.com/CityCouriers/repo-standard/issues/41)).
+- Brak typu `edited`: status zostaje po zmianie gałęzi docelowej PR ([#42](https://github.com/CityCouriers/repo-standard/issues/42)).
+- Opóźnienie `refs/pull/N/head` względem API daje `failure` do nowego commita ([#43](https://github.com/CityCouriers/repo-standard/issues/43)).
 
 ### Kontrola ujemna
 

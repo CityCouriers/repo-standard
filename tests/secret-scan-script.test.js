@@ -47,6 +47,7 @@ function makeFake(dir) {
   fs.writeFileSync(file, [
     '#!/usr/bin/env bash',
     'echo "$1|${GITLEAKS_CONFIG:-}|${GITLEAKS_CONFIG_TOML:-}|$*" >> "$FAKE_LOG"',
+    'if [ "$1" = stdin ]; then cat >/dev/null; exit "${FAKE_STDIN_RC:-0}"; fi',
     'if [ "$1" = git ]; then exit "${FAKE_GIT_RC:-0}"; fi',
     'exit "${FAKE_DIR_RC:-42}"',
     '',
@@ -77,8 +78,8 @@ test('--all: czysto przy kodach 0 (skan) i 42 (kontrola), argumenty bez --verbos
     assert.equal(r.code, 0, r.err);
     assert.match(r.out, /OK: brak sekretów w zakresie --all/);
     const [scan, control] = s.lines();
-    assert.match(scan, new RegExp(`^git\\|\\|\\|git --redact --no-banner --exit-code 42 --log-opts=--diff-merges=first-parent --all ${s.base.SCAN_ROOT}$`));
-    assert.match(control, /^dir\|\|\|dir \/\S+ --redact --no-banner --exit-code 42$/);
+    assert.match(scan, new RegExp(`^git\\|\\|\\|git --ignore-gitleaks-allow --redact --no-banner --exit-code 42 --log-opts=--diff-merges=first-parent --all ${s.base.SCAN_ROOT}$`));
+    assert.match(control, /^dir\|\|\|dir \/\S+ --ignore-gitleaks-allow --redact --no-banner --exit-code 42$/);
     assert.ok(!s.lines().join('\n').includes('--verbose'));
   } finally {
     h.rmDir(s.dir);
@@ -450,6 +451,101 @@ test('odcisk w .gitleaksignore (commit:plik:reguła:linia) wycisza dokładnie to
     assert.equal(res.code, 0, res.err + res.out);
   } finally {
     r.cleanup();
+  }
+});
+
+/** Plik o dokładnej zawartości bajtowej w klonie roboczym (bez filtrów końców linii). */
+const putBytes = (r, name, bytes) => {
+  fs.mkdirSync(path.dirname(path.join(r.work, name)), { recursive: true });
+  fs.writeFileSync(path.join(r.work, name), bytes);
+};
+const utf16 = (text, bom = true) => Buffer.concat([bom ? Buffer.from([0xff, 0xfe]) : Buffer.alloc(0), Buffer.from(text, 'utf16le')]);
+
+test('obejście: komentarz gitleaks:allow dopisany przez autora PR nie wycisza trafienia', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const head = r.pr(20, (commit) => commit('sekret z allow', { 'a.env': `klucz = "${fakeToken()}" # gitleaks:allow\n` }));
+    assert.equal(scanPr(r, 20, head).code, 1);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('obejście: sekret w pliku UTF-16 (z BOM i bez) albo w pliku z bajtami NUL jest wykryty (drugi przebieg po plikach binarnych)', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const cases = {
+      'utf16-bom.env': utf16(`klucz = "${fakeToken()}"\r\n`),
+      'utf16-bez-bom.env': utf16(`klucz = "${fakeToken()}"\n`, false),
+      'zera.dat': Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from(`klucz = "${fakeToken()}"\n`), Buffer.from([0, 0])]),
+    };
+    let number = 30;
+    for (const [name, bytes] of Object.entries(cases)) {
+      const head = r.pr(number, (commit) => { putBytes(r, name, bytes); commit(`binarny ${name}`, {}); });
+      const res = scanPr(r, number, head);
+      assert.equal(res.code, 1, `${name}: ${res.err}${res.out}`);
+      assert.ok(!res.out.includes('github_pat_') && !res.err.includes('github_pat_'), name);
+      number += 1;
+    }
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('plik binarny bez sekretu (losowe bajty, UTF-16 z tekstem) nie daje fałszywego trafienia; usunięcie pliku binarnego też nie', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    putBytes(r, 'stary.bin', crypto.randomBytes(2048));
+    r.commit('baza z binarnym', {});
+    r.base = r.git('rev-parse', 'HEAD');
+    const head = r.pr(40, (commit) => {
+      putBytes(r, 'obraz.bin', Buffer.concat([Buffer.from([0, 0, 0]), crypto.randomBytes(4096)]));
+      putBytes(r, 'tekst.txt', utf16('zwykły tekst bez sekretu\n'));
+      commit('binarne bez sekretu', {});
+      fs.rmSync(path.join(r.work, 'stary.bin'));
+      commit('usuwa binarny', {});
+    });
+    const res = scanPr(r, 40, head);
+    assert.equal(res.code, 0, res.err + res.out);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('drugi przebieg: plik binarny w skanie --all, błąd odczytu i błąd gitleaksa to kod 2, nie czysto', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    putBytes(r, 'a.env', utf16(`klucz = "${fakeToken()}"\n`));
+    r.commit('binarny sekret w historii', {});
+    assert.equal(bash(['--all'], { env: realEnv(r) }).code, 1);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('atrapa: drugi przebieg woła gitleaks stdin z flagami i dla plików binarnych tylko po usunięciu NUL; kod 42 to wykrycie, inny to błąd', () => {
+  const s = fakeSetup({ files: {} });
+  try {
+    spawnSync('git', ['-C', s.root, '-c', 'user.name=Test', '-c', 'user.email=autor.testowy', 'commit', '-q', '--allow-empty', '-m', 'pusty']);
+    fs.writeFileSync(path.join(s.root, 'a.bin'), Buffer.from([0, 1, 0, 2]));
+    fs.writeFileSync(path.join(s.root, 'b.txt'), 'tekst\n');
+    spawnSync('git', ['-C', s.root, 'add', '-A']);
+    spawnSync('git', ['-C', s.root, '-c', 'user.name=Test', '-c', 'user.email=autor.testowy', 'commit', '-q', '-m', 'pliki']);
+    const ok = bash(['--all'], { env: s.base });
+    assert.equal(ok.code, 0, ok.err);
+    const calls = s.lines().filter((line) => line.startsWith('stdin|'));
+    assert.equal(calls.length, 1, 'jeden plik binarny, jedno wywołanie');
+    assert.match(calls[0], /^stdin\|\|\|stdin --ignore-gitleaks-allow --redact --no-banner --exit-code 42$/);
+    for (const [rc, expected] of [['42', 1], ['1', 2], ['3', 2]]) {
+      const r = bash(['--all'], { env: { ...s.base, FAKE_STDIN_RC: rc } });
+      assert.equal(r.code, expected, `stdin=${rc}: ${r.err}`);
+    }
+  } finally {
+    h.rmDir(s.dir);
   }
 });
 

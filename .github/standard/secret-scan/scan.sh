@@ -79,15 +79,42 @@ ignore_args=()
 [ -f "$ROOT/.gitleaksignore" ] && ignore_args+=(--gitleaks-ignore-path "$ROOT/.gitleaksignore")
 
 # --diff-merges=first-parent pokazuje merge wobec pierwszego rodzica (także rozwiązanie konfliktu); --redact i brak
-# --verbose: wartości trafień nie trafiają do logu.
-"$GITLEAKS_BIN" git "${config_args[@]}" "${ignore_args[@]}" --redact --no-banner --exit-code 42 \
+# szczegółowego trybu: wartości trafień nie trafiają do logu. Flaga ignorowania komentarza allow: autor PR nie może
+# wyciszyć trafienia komentarzem w swojej linii (wyjątki wyłącznie z konfiguracji domyślnej gałęzi).
+"$GITLEAKS_BIN" git "${config_args[@]}" "${ignore_args[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 \
   --log-opts="--diff-merges=first-parent $scope" "$ROOT"
 scan_rc=$?
 
+# `git log -p` pomija pliki, które Git uznaje za binarne (UTF-16 z BOM z PowerShella 5.1, bajt NUL), więc gitleaks ich nie
+# widzi. Drugi przebieg: każdy dodany albo zmieniony plik binarny w zakresie, po usunięciu bajtów NUL, idzie na `gitleaks stdin`
+# (UTF-16 z tekstem ASCII staje się czytelny). Błąd odczytu albo narzędzia to kod 2, nigdy „czysto".
+binary_pass() {
+  local line commit="" path rc found=0 stats
+  git -C "$ROOT" rev-parse --verify -q HEAD >/dev/null 2>&1 || return 0
+  while IFS= read -r line; do
+    case "$line" in
+      "C "*) commit="${line#C }"; continue ;;
+    esac
+    stats="${line%%$'\t'*}"; path="${line#*$'\t'}"
+    [ "$stats" = "-" ] && [ "${path%%$'\t'*}" = "-" ] || continue
+    path="${path#*$'\t'}"
+    git -C "$ROOT" show "$commit:$path" 2>/dev/null | tr -d '\0' \
+      | "$GITLEAKS_BIN" stdin "${config_args[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 >/dev/null 2>&1
+    rc=("${PIPESTATUS[@]}")
+    [ "${rc[0]}" -eq 0 ] || die "odczyt pliku binarnego z commita ${commit:0:7} nie powiódł się"
+    case "${rc[2]}" in 0) ;; 42) found=1 ;; *) die "gitleaks (plik binarny) zakończył się kodem ${rc[2]}" ;; esac
+  done < <(git -C "$ROOT" -c core.quotepath=off log --diff-merges=first-parent --no-renames --diff-filter=AM --numstat --format='C %H' $scope)
+  return $found
+}
+if [ "$scan_rc" -eq 0 ]; then
+  binary_pass || scan_rc=42
+fi
+
 control_dir="$(mktemp -d)" || die "brak katalogu tymczasowego"
 trap 'rm -rf "$control_dir"' EXIT
-printf 'token = "github_pat_%s"\n' "$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 82)" > "$control_dir/fake.env"
-"$GITLEAKS_BIN" dir "${config_args[@]}" "$control_dir" --redact --no-banner --exit-code 42 >/dev/null
+# Kontrola ujemna z `gitleaks:allow` w linii: przechodzi tylko wtedy, gdy --ignore-gitleaks-allow naprawdę działa.
+printf 'token = "github_pat_%s" # gitleaks:allow\n' "$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 82)" > "$control_dir/fake.env"
+"$GITLEAKS_BIN" dir "${config_args[@]}" "$control_dir" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 >/dev/null
 control_rc=$?
 
 if [ "$control_rc" -ne 42 ]; then
