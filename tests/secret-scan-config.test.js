@@ -58,8 +58,9 @@ test('toml: klucze allowlisty poza blokiem [[allowlists]] i description poza lis
   assert.ok(hasProblem(withAllowlist('description = x\n'), /:5: niedozwolona konstrukcja/));
   assert.ok(hasProblem(withAllowlist('description = "a\\"b"\n'), /:5: niedozwolona konstrukcja/));
   assert.ok(hasProblem(withAllowlist('description = "a" # dopisek\n'), /:5: niedozwolona konstrukcja/));
-  assert.deepEqual(problemsOf(withAllowlist("description = 'a\"b'\n")), []);
-  assert.deepEqual(problemsOf(withAllowlist('description = ""\n')), []);
+  const entry = `commits = [\n  # uzasadnienie\n  '${SHA}',\n]\n`;
+  assert.deepEqual(problemsOf(withAllowlist(`description = 'a"b'\n${entry}`)), []);
+  assert.deepEqual(problemsOf(withAllowlist(`description = ""\n${entry}`)), []);
   assert.ok(hasProblem(`title = "a"\n${BASE}title = "b"\n`, /:4: niedozwolona konstrukcja/));
 });
 

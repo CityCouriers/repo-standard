@@ -66,6 +66,13 @@ function plainLine(state, line) {
 function validateToml(text) {
   const problems = [];
   const state = { section: null, array: null, extendSeen: false, useDefault: false };
+  // Blok [[allowlists]] bez wpisu w `paths` albo `commits` (np. samo `description`) nie jest dozwolony (AC-5): wyciszałby
+  // wszystko albo nic, zależnie od wersji gitleaksa, a kontrakt wymaga zawężenia do pliku albo commitu.
+  let block = null; // { line, hasEntry } bieżącego bloku [[allowlists]]
+  const closeBlock = () => {
+    if (block !== null && !block.hasEntry) problems.push(`${TOML_FILE}:${block.line}: blok [[allowlists]] bez wpisu w paths albo commits`);
+    block = null;
+  };
   let prevComment; // przed pierwszą linią nie ma poprzedniej (wpis tablicy nie może być pierwszą linią)
   text.split('\n').forEach((raw, index) => {
     const line = raw.replace(/\r$/, '');
@@ -75,11 +82,16 @@ function validateToml(text) {
       if (ARRAY_END.test(line)) {
         state.array = null;
       } else {
+        block.hasEntry = true; // tablica jest aktywna tylko w bloku [[allowlists]]
         const problem = entryProblem(state.array, line, prevComment);
         if (problem !== null) problems.push(`${where}: ${problem}`);
       }
     } else if (!isComment && line.trim() !== '') {
       const next = plainLine(state, line);
+      if (line === '[[allowlists]]') {
+        closeBlock();
+        block = { line: index + 1, hasEntry: false };
+      }
       if (next.problem !== null) problems.push(`${where}: ${next.problem}`);
       state.section = next.section;
       state.array = next.array;
@@ -88,6 +100,7 @@ function validateToml(text) {
     }
     prevComment = isComment;
   });
+  closeBlock();
   if (state.array !== null) problems.push(`${TOML_FILE}: niedomknięta tablica`);
   if (!state.extendSeen || !state.useDefault) problems.push(`${TOML_FILE}: wymagany blok [extend] z useDefault = true`);
   return problems;

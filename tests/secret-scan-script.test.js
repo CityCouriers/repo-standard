@@ -494,6 +494,75 @@ test('obejście: sekret w pliku UTF-16 (z BOM i bez) albo w pliku z bajtami NUL 
   }
 });
 
+test('obejście: ZMIENIONY istniejący plik z bajtami NUL (UTF-16, dane) z dopisanym sekretem jest wykryty; zmiana bez sekretu nie', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    putBytes(r, 'stary.env', utf16('# czysty plik\r\n'));
+    putBytes(r, 'dane.dat', Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from('zwykle dane\n')]));
+    r.commit('binarne w bazie', {});
+    r.base = r.git('rev-parse', 'HEAD');
+    const dirty = r.pr(80, (commit) => {
+      putBytes(r, 'stary.env', utf16(`# czysty plik\r\nklucz = "${fakeToken()}"\r\n`));
+      commit('dopisuje sekret do UTF-16', {});
+    });
+    const res = scanPr(r, 80, dirty);
+    assert.equal(res.code, 1, res.err + res.out);
+    const dirtyDat = r.pr(81, (commit) => {
+      putBytes(r, 'dane.dat', Buffer.concat([Buffer.from([0, 1, 2, 0]), Buffer.from(`klucz = "${fakeToken()}"\n`), Buffer.from([0])]));
+      commit('dopisuje sekret do danych z NUL', {});
+    });
+    assert.equal(scanPr(r, 81, dirtyDat).code, 1);
+    const clean = r.pr(82, (commit) => {
+      putBytes(r, 'stary.env', utf16('# czysty plik, inna treść\r\n'));
+      commit('zmiana bez sekretu', {});
+    });
+    const ok = scanPr(r, 82, clean);
+    assert.equal(ok.code, 0, ok.err + ok.out);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('odcisk z .gitleaksignore wycisza w drugim przebiegu tylko to jedno trafienie (reguła i linia), nie cały plik', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    // node_modules jest wyłączone w domyślnej konfiguracji gitleaksa, więc widzi je wyłącznie drugi przebieg
+    const bad = r.commit('dwa sekrety w wyłączonej ścieżce', { 'node_modules/p/a.env': `klucz = "${fakeToken()}"\nb\nklucz = "${fakeToken()}"\n` });
+    assert.equal(bash(['--all'], { env: realEnv(r) }).code, 1, 'bez odcisku: wykryte');
+    r.commit('odcisk pierwszego', { '.gitleaksignore': `# fałszywy alarm w przykładzie\n${bad}:node_modules/p/a.env:github-fine-grained-pat:1\n` });
+    const one = bash(['--all'], { env: realEnv(r) });
+    assert.equal(one.code, 1, `drugie trafienie w tym samym pliku nie jest wyciszone: ${one.err}${one.out}`);
+    r.commit('odcisk obu', { '.gitleaksignore': `# fałszywy alarm w przykładzie\n${bad}:node_modules/p/a.env:github-fine-grained-pat:1\n# drugi\n${bad}:node_modules/p/a.env:github-fine-grained-pat:3\n` });
+    const both = bash(['--all'], { env: realEnv(r) });
+    assert.equal(both.code, 0, both.err + both.out);
+    r.commit('odcisk z inną regułą', { '.gitleaksignore': `# nie ta reguła\n${bad}:node_modules/p/a.env:inna-regula:1\n# drugi\n${bad}:node_modules/p/a.env:github-fine-grained-pat:3\n` });
+    assert.equal(bash(['--all'], { env: realEnv(r) }).code, 1, 'odcisk innej reguły niczego nie wycisza');
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('odcisk w drugim przebiegu liczy numery linii pliku także dla pliku zmienionego (dodane linie zachowują numerację)', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    r.commit('plik z dwiema liniami', { 'node_modules/p/a.env': 'a\nb\n' });
+    const changed = r.commit('dopisuje sekret w trzeciej linii', { 'node_modules/p/a.env': `a\nb\nklucz = "${fakeToken()}"\n` });
+    assert.equal(bash(['--all'], { env: realEnv(r) }).code, 1);
+    r.commit('zły numer linii', { '.gitleaksignore': `# nie ta linia\n${changed}:node_modules/p/a.env:github-fine-grained-pat:2\n` });
+    assert.equal(bash(['--all'], { env: realEnv(r) }).code, 1, 'numer linii musi się zgadzać');
+    r.commit('dobry numer linii', { '.gitleaksignore': `# fałszywy alarm\n${changed}:node_modules/p/a.env:github-fine-grained-pat:3\n` });
+    const ok = bash(['--all'], { env: realEnv(r) });
+    assert.equal(ok.code, 0, ok.err + ok.out);
+    r.commit('odcisk innego pliku', { '.gitleaksignore': `# nie ten plik\n${changed}:node_modules/p/b.env:github-fine-grained-pat:3\n` });
+    assert.equal(bash(['--all'], { env: realEnv(r) }).code, 1, 'odcisk innego pliku niczego nie wycisza');
+  } finally {
+    r.cleanup();
+  }
+});
+
 test('plik binarny bez sekretu (losowe bajty, UTF-16 z tekstem) nie daje fałszywego trafienia; usunięcie pliku binarnego też nie', (t) => {
   if (needReal(t)) return;
   const r = repo();

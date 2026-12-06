@@ -13,6 +13,8 @@ const SHA = 'a'.repeat(40);
 const BASE = '[extend]\nuseDefault = true\n';
 const withAllowlist = (body) => `${BASE}\n[[allowlists]]\n${body}`;
 const problemsOf = (text) => cfg.validateToml(text);
+const ENTRY = `commits = [\n  # uzasadnienie\n  '${SHA}',\n]\n`;
+const NO_ENTRY = (line) => `.gitleaks.toml:${line}: blok [[allowlists]] bez wpisu w paths albo commits`;
 const pathsBlock = (entry) => withAllowlist(`paths = [\n  # uzasadnienie\n  ${entry}\n]\n`);
 const commitsBlock = (entry) => withAllowlist(`commits = [\n  # uzasadnienie\n  ${entry}\n]\n`);
 const SEGMENT = '.gitleaks.toml:7: niedozwolony segment ścieżki';
@@ -31,9 +33,9 @@ test('toml: wpis commitu, dopiski przed i po są odrzucone', () => {
 });
 
 test('toml: description i title tylko w całości, w obu rodzajach cudzysłowu', () => {
-  assert.deepEqual(problemsOf(withAllowlist("description = 'a'\n")), []);
-  assert.deepEqual(problemsOf(withAllowlist('description = "a"\n')), []);
-  for (const bad of ['x description = "a"', 'description = "a" x', 'description = "a\\b"']) assert.ok(problemsOf(withAllowlist(`${bad}\n`)).length > 0, bad);
+  assert.deepEqual(problemsOf(withAllowlist(`description = 'a'\n${ENTRY}`)), []);
+  assert.deepEqual(problemsOf(withAllowlist(`description = "a"\n${ENTRY}`)), []);
+  for (const bad of ['x description = "a"', 'description = "a" x', 'description = "a\\b"']) assert.ok(problemsOf(withAllowlist(`${bad}\n${ENTRY}`)).length > 0, bad);
   assert.deepEqual(problemsOf(`title = 'a "b" c'\n${BASE}`), []);
   assert.deepEqual(problemsOf(`title = "a 'b' c"\n${BASE}`), []);
   for (const bad of ['x title = "a"', 'title = "a" x', 'title = "a\\b"', "title = 'a'b'", 'title = "a"b"']) assert.ok(problemsOf(`${bad}\n${BASE}`).length > 0, bad);
@@ -60,7 +62,15 @@ test('toml: stan sekcji przeżywa kolejne wiersze i tablice', () => {
   assert.deepEqual(problemsOf(arrays), []);
   const twice = withAllowlist(`commits = [\n  # c\n  '${SHA}',\n]\ncommits = [\n  # c\n  '${SHA}',\n]\n`);
   assert.deepEqual(problemsOf(twice), []);
-  assert.deepEqual(problemsOf(`${BASE}\n[[allowlists]]\ndescription = "a"\n\n[[allowlists]]\ndescription = "b"\n`), []);
+  assert.deepEqual(problemsOf(`${BASE}\n[[allowlists]]\n${ENTRY}\n[[allowlists]]\n${ENTRY}`), []);
+});
+
+test('toml: AC-5, każdy blok [[allowlists]] ma wpis w paths albo commits (sam description to błąd)', () => {
+  assert.deepEqual(problemsOf(`${BASE}\n[[allowlists]]\ndescription = "a"\n\n[[allowlists]]\ndescription = "b"\n`), [NO_ENTRY(4), NO_ENTRY(7)]);
+  assert.deepEqual(problemsOf(`${BASE}\n[[allowlists]]\n${ENTRY}\n[[allowlists]]\ndescription = "b"\n`), [NO_ENTRY(10)]);
+  assert.deepEqual(problemsOf(withAllowlist('paths = [\n]\n')), [NO_ENTRY(4)]);
+  assert.deepEqual(problemsOf(withAllowlist('')), [NO_ENTRY(4)]);
+  assert.deepEqual(problemsOf(`${BASE}\n[[allowlists]]\n${ENTRY}\n[[allowlists]]\n${ENTRY}`), []);
 });
 
 test('toml: wpis tablicy wymaga komentarza w linii bezpośrednio przed nim', () => {

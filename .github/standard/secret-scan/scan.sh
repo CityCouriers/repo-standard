@@ -95,13 +95,15 @@ scan_rc=$?
 # żeby udokumentowany wyjątek działał tak samo w obu przebiegach. Błąd odczytu albo narzędzia to kod 2, nigdy „czysto".
 work_dir="$(mktemp -d)" || die "brak katalogu tymczasowego"
 trap 'rm -rf "$work_dir"' EXIT
-excepted_commits=""; excepted_paths=""; excepted_pairs=""
+excepted_commits=""; excepted_paths=""; excepted_fps=""
 if [ -f "$ROOT/.gitleaks.toml" ]; then
   excepted_commits="$(grep -oE "^[[:space:]]*'[0-9a-f]{40}'" "$ROOT/.gitleaks.toml" | tr -d "[:space:]'")"
   excepted_paths="$(grep -oE "^[[:space:]]*'\^[^']+\\$'" "$ROOT/.gitleaks.toml" | sed -e "s/^[[:space:]]*'^//" -e "s/\\$'\$//" -e 's/\\\./\./g')"
 fi
 if [ -f "$ROOT/.gitleaksignore" ]; then
-  excepted_pairs="$(grep -vE '^[[:space:]]*(#|$)' "$ROOT/.gitleaksignore" | awk -F: '{print $1 ":" $2}')"
+  # Odciski `pełne-SHA:plik:reguła:numer`: drugi przebieg stosuje je dla konkretnego trafienia (reguła i numer linii), nie dla całego pliku.
+  excepted_fps="$(grep -E '^[0-9a-f]{40}:' "$ROOT/.gitleaksignore")"
+  case "$?" in 0|1) ;; *) die "odczyt .gitleaksignore nie powiódł się" ;; esac
 fi
 is_excepted() {
   local commit="$1" path="$2"
@@ -109,8 +111,17 @@ is_excepted() {
   case "$path" in *$'\n'*) return 1 ;; esac
   if [ -n "$excepted_commits" ] && printf '%s\n' "$excepted_commits" | grep -Fxq -- "$commit"; then return 0; fi
   if [ -n "$excepted_paths" ] && printf '%s\n' "$excepted_paths" | grep -Fxq -- "$path"; then return 0; fi
-  if [ -n "$excepted_pairs" ] && printf '%s\n' "$excepted_pairs" | grep -Fxq -- "$commit:$path"; then return 0; fi
   return 1
+}
+# Odciski z .gitleaksignore dla pary (commit, plik) w postaci, jaką zna `gitleaks stdin` (`:reguła:numer`, bo stdin nie ma
+# ścieżki ani commitu). Numery linii zgadzają się z plikiem, bo skanowana treść zachowuje numerację (patrz content_pass).
+# Wyciszone jest tylko to jedno trafienie; reszta pliku jest skanowana. Nazwa z nową linią nie dopasowuje niczego.
+make_ignore() {
+  : > "$work_dir/ign"
+  [ -n "$excepted_fps" ] || return 0
+  case "$2" in *$'\n'*) return 0 ;; esac
+  P="$1:$2:" LC_ALL=C awk '{ sub(/\r$/, "") } index($0, ENVIRON["P"]) == 1 { r = substr($0, length(ENVIRON["P"]) + 1); if (r ~ /^[A-Za-z0-9_.-]+:[0-9]+$/) print ":" r }' \
+    <<< "$excepted_fps" > "$work_dir/ign" || die "odciski wyjątków nie zostały odczytane"
 }
 # Pliki z listy `git diff --raw -z` (rozdzielanej bajtem NUL, więc nazwy z tabulacją, nową linią, cudzysłowem i ukośnikiem
 # nie są cytowane), dla każdego commitu zakresu względem pierwszego rodzica (korzeń: puste drzewo). Rodzaje zmian A, M i T
@@ -119,7 +130,7 @@ is_excepted() {
 # Plik nowy albo z bajtami NUL idzie w całości (po usunięciu NUL), plik tekstowy zmieniony jako różnica obiektów (`-U0`).
 # Moduły podrzędne (tryb 160000) nie mają treści do skanu. Każde niepowodzenie gita to kod 2.
 content_pass() {
-  local commit parent path meta rc found=0 empty_tree commits old_mode new_mode old_sha new_sha status
+  local commit parent path meta rc found=0 empty_tree commits old_mode new_mode old_sha new_sha status has_nul ignore_second
   git -C "$ROOT" rev-parse --verify -q HEAD >/dev/null 2>&1 || return 0
   empty_tree="$(git -C "$ROOT" hash-object -t tree --stdin </dev/null)" || die "puste drzewo: błąd gita"
   commits="$(git -C "$ROOT" rev-list $scope)" || die "lista commitów zakresu nie powiodła się"
@@ -132,12 +143,23 @@ content_pass() {
       [ "$new_mode" = "160000" ] && continue
       if is_excepted "$commit" "$path"; then continue; fi
       git -C "$ROOT" cat-file blob "$new_sha" > "$work_dir/new" || die "odczyt obiektu z commitu ${commit:0:7} nie powiódł się"
-      if [ "$status" = "A" ] || [ -n "$(tr -cd '\0' < "$work_dir/new" | head -c 1)" ]; then
-        tr -d '\0' < "$work_dir/new" > "$work_dir/scan"
+      # Obecność bajtu NUL sprawdza porównanie plików, nie podstawienie polecenia (Bash gubi NUL w `$(...)`): kod 0 to brak NUL.
+      tr -d '\0' < "$work_dir/new" > "$work_dir/nonul" || die "usunięcie NUL z obiektu commitu ${commit:0:7} nie powiodło się"
+      cmp -s "$work_dir/new" "$work_dir/nonul"
+      case "$?" in 0) has_nul=0 ;; 1) has_nul=1 ;; *) die "porównanie obiektu commitu ${commit:0:7} nie powiodło się" ;; esac
+      if [ "$status" = "A" ] || [ "$has_nul" -eq 1 ]; then
+        cp "$work_dir/nonul" "$work_dir/scan" || die "kopia obiektu commitu ${commit:0:7} nie powiodła się"
       else
-        git -C "$ROOT" diff -U0 "$old_sha" "$new_sha" > "$work_dir/scan" || die "różnica obiektów z commitu ${commit:0:7} nie powiodła się"
+        # Plik tekstowy zmieniony: tylko dodane linie, każda na swoim numerze (reszta pusta), żeby numery zgadzały się z plikiem.
+        git -C "$ROOT" diff --text -U0 "$old_sha" "$new_sha" > "$work_dir/diff" || die "różnica obiektów z commitu ${commit:0:7} nie powiodła się"
+        LC_ALL=C awk '/^@@ / { split($3, a, ","); line = substr(a[1], 2) + 0; inhunk = 1; next }
+          inhunk && /^\+/ { while (n < line - 1) { print ""; n++ } print substr($0, 2); n++; line++ }' "$work_dir/diff" > "$work_dir/scan" \
+          || die "przygotowanie różnicy z commitu ${commit:0:7} nie powiodło się"
       fi
-      "$GITLEAKS_BIN" stdin "${config_args[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 < "$work_dir/scan" >/dev/null 2>&1
+      make_ignore "$commit" "$path"
+      ignore_second=()
+      [ -s "$work_dir/ign" ] && ignore_second=(--gitleaks-ignore-path "$work_dir/ign")
+      "$GITLEAKS_BIN" stdin "${config_args[@]}" "${ignore_second[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 < "$work_dir/scan" >/dev/null 2>&1
       rc=$?
       case "$rc" in 0) ;; 42) found=1 ;; *) die "gitleaks (drugi przebieg) zakończył się kodem $rc" ;; esac
     done < "$work_dir/list"

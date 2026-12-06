@@ -132,7 +132,7 @@
       "path": ".github/standard/secret-scan/scan.sh",
       "kind": "exact",
       "critical": true,
-      "sha256": "25263076557a9a401a8e4b4a5368eb0932bdd6d6030ee157e692e66bc2dc4f11"
+      "sha256": "851c87df961e2f9001f28693e90f24cc7e1d30db5f4a5e76b16391923542fccd"
     },
     {
       "path": ".github/standard/secret-scan/scan_status.js",
@@ -144,7 +144,7 @@
       "path": ".github/standard/secret-scan/validate-config.js",
       "kind": "exact",
       "critical": true,
-      "sha256": "9fc32b72181d41a0197cc0438f1e4b056cf490e9801a1080ea4f103eff79584b"
+      "sha256": "920d8e42f1b6530e5146232a7dbf21a61a58ece7aeef2097d2cc1c198604b143"
     },
     {
       "path": ".github/workflows/secret-scan.yml",
