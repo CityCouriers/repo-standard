@@ -606,6 +606,87 @@ test('wyjątek ścieżkowy zaufanej konfiguracji (paths) działa też w drugim p
   }
 });
 
+/**
+ * PR zbudowany instrukcjami niskiego poziomu gita (nazwy plików, których Windows nie pozwala utworzyć w klonie roboczym:
+ * dwukropek, ukośnik wsteczny, tabulacja, nowa linia). Drzewo płaskie: pliki bazy plus `entries` ({ name, content, mode }).
+ */
+function plumbPr(r, number, entries) {
+  const run = (args, input) => {
+    const res = spawnSync('git', ['-c', 'user.name=Test', '-c', 'user.email=autor.testowy', '-c', 'commit.gpgsign=false', '-C', r.work, ...args], { input, encoding: 'buffer' });
+    assert.equal(res.status, 0, `git ${args.join(' ')}: ${res.stderr}`);
+    return res.stdout;
+  };
+  const replaced = new Set(entries.map((entry) => entry.name));
+  const kept = run(['ls-tree', '-z', r.base]).toString('latin1').split(' ').filter((record) => record !== '' && !replaced.has(record.slice(record.indexOf('	') + 1)));
+  const lines = kept.map((record) => Buffer.from(`${record} `, 'latin1'));
+  for (const { name, content, mode = '100644' } of entries) {
+    const blob = run(['hash-object', '-w', '--stdin'], Buffer.from(content)).toString().trim();
+    lines.push(Buffer.concat([Buffer.from(`${mode} blob ${blob}\t`), Buffer.from(name), Buffer.from([0])]));
+  }
+  const tree = run(['mktree', '-z'], Buffer.concat(lines)).toString().trim();
+  const commit = run(['commit-tree', tree, '-p', r.base, '-m', 'pr'], Buffer.alloc(0)).toString().trim();
+  run(['push', '-q', `${r.dir.replace(/\\/g, '/')}/origin.git`, `${commit}:refs/pull/${number}/head`]);
+  return commit;
+}
+
+test('obejście: nazwa pliku z wzorcem pathspec albo ze znakami cytowanymi przez git w ścieżce wyłączonej przez domyślną konfigurację jest wykryta', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const names = [':(top)x.svg', ':(literal)a.svg', ':(icase)Z.svg', ':(top)go.sum', 'b\\s.svg', 'q"u.svg', 'n\nl.svg', 't\tab.svg'];
+    let number = 80;
+    for (const name of names) {
+      const token = fakeToken();
+      const head = plumbPr(r, number, [{ name, content: `klucz = "${token}"\n` }]);
+      const res = scanPr(r, number, head);
+      assert.equal(res.code, 1, `${JSON.stringify(name)}: ${res.err}${res.out}`);
+      assert.ok(!res.out.includes(token) && !res.err.includes(token), name);
+      number += 1;
+    }
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('obejście: zmiana typu pliku (zwykły plik na dowiązanie symboliczne i odwrotnie) w ścieżce wyłączonej jest skanowana', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    r.commit('zwykły plik svg', { 'a.svg': 'zwykła treść\n' });
+    r.base = r.git('rev-parse', 'HEAD');
+    const toLink = plumbPr(r, 90, [{ name: 'a.svg', content: `klucz = "${fakeToken()}"`, mode: '120000' }]);
+    assert.equal(scanPr(r, 90, toLink).code, 1);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('nazwa pliku z nową linią nie dopasowuje się do wyjątku ścieżkowego konfiguracji (wpis wzorca to jedna linia)', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    r.commit('konfiguracja', { '.gitleaks.toml': ['[extend]', 'useDefault = true', '', '[[allowlists]]', 'description = "przykład"', 'paths = [', '  # plik przykładowy', String.raw`  '^przyklad\.env$',`, ']', ''].join('\n') });
+    r.base = r.git('rev-parse', 'HEAD');
+    const head = plumbPr(r, 95, [{ name: 'przyklad.env\nz.svg', content: `klucz = "${fakeToken()}"\n` }]);
+    assert.equal(scanPr(r, 95, head).code, 1);
+  } finally {
+    r.cleanup();
+  }
+});
+
+test('baza PR, której nie ma w repozytorium, to kod 2 (gitleaks zwraca wtedy 0), nigdy czysto', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const head = r.pr(96, (commit) => commit('sekret', { 'a.env': `klucz = "${fakeToken()}"\n` }));
+    const res = bash(['--pr', '96', '--base', 'a'.repeat(40), '--head', head], { env: realEnv(r) });
+    assert.equal(res.code, 2, res.err + res.out);
+    assert.match(res.err, /SHA bazy nie istnieje w repozytorium/);
+  } finally {
+    r.cleanup();
+  }
+});
+
 test('błąd narzędzia na prawdziwym binarium (katalog bez repozytorium Git) to kod 2, nigdy czysto', (t) => {
   if (needReal(t)) return;
   const dir = h.tmpDir('rs-secret-nogit-');

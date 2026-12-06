@@ -70,6 +70,7 @@ if [ "$mode" = pr ]; then
   git -C "$ROOT" fetch --no-tags --quiet origin "+refs/pull/${pr}/head" || die "pobranie refs/pull/${pr}/head nie powiodło się"
   fetched="$(git -C "$ROOT" rev-parse FETCH_HEAD)" || die "brak FETCH_HEAD"
   [ "$fetched" = "$head" ] || die "HEAD PR zmienił się po odczycie (${fetched:0:7} zamiast ${head:0:7}): brak skanu"
+  git -C "$ROOT" rev-parse --verify -q "${base}^{commit}" >/dev/null 2>&1 || die "SHA bazy nie istnieje w repozytorium: brak skanu"
   scope="${base}..${head}"
 fi
 
@@ -92,6 +93,8 @@ scan_rc=$?
 # ASCII staje się czytelny), plik tekstowy jako zmienione linie (`git show -U0`, jak w pierwszym przebiegu). Pary
 # (commit, plik) objęte wyjątkami zaufanej konfiguracji (`commits`, `paths`, odciski w .gitleaksignore) są pomijane,
 # żeby udokumentowany wyjątek działał tak samo w obu przebiegach. Błąd odczytu albo narzędzia to kod 2, nigdy „czysto".
+work_dir="$(mktemp -d)" || die "brak katalogu tymczasowego"
+trap 'rm -rf "$work_dir"' EXIT
 excepted_commits=""; excepted_paths=""; excepted_pairs=""
 if [ -f "$ROOT/.gitleaks.toml" ]; then
   excepted_commits="$(grep -oE "^[[:space:]]*'[0-9a-f]{40}'" "$ROOT/.gitleaks.toml" | tr -d "[:space:]'")"
@@ -102,45 +105,50 @@ if [ -f "$ROOT/.gitleaksignore" ]; then
 fi
 is_excepted() {
   local commit="$1" path="$2"
+  # Nazwa pliku z nową linią mogłaby dopasować się do wpisu wyjątku jako jedna z linii wzorca: nigdy nie jest wyjątkiem.
+  case "$path" in *$'\n'*) return 1 ;; esac
   if [ -n "$excepted_commits" ] && printf '%s\n' "$excepted_commits" | grep -Fxq -- "$commit"; then return 0; fi
   if [ -n "$excepted_paths" ] && printf '%s\n' "$excepted_paths" | grep -Fxq -- "$path"; then return 0; fi
   if [ -n "$excepted_pairs" ] && printf '%s\n' "$excepted_pairs" | grep -Fxq -- "$commit:$path"; then return 0; fi
   return 1
 }
+# Pliki z listy `git diff --raw -z` (rozdzielanej bajtem NUL, więc nazwy z tabulacją, nową linią, cudzysłowem i ukośnikiem
+# nie są cytowane), dla każdego commitu zakresu względem pierwszego rodzica (korzeń: puste drzewo). Rodzaje zmian A, M i T
+# (zmiana typu: zwykły plik na dowiązanie i odwrotnie). Treść bierzemy po identyfikatorach obiektów, nie po ścieżce:
+# nazwa pliku nie może zmienić znaczenia (wzorzec pathspec `:(top)x.svg`), a atrybuty z PR (np. `-diff`) nie ukryją zmiany.
+# Plik nowy albo z bajtami NUL idzie w całości (po usunięciu NUL), plik tekstowy zmieniony jako różnica obiektów (`-U0`).
+# Moduły podrzędne (tryb 160000) nie mają treści do skanu. Każde niepowodzenie gita to kod 2.
 content_pass() {
-  local line commit="" path rc found=0 stats binary last
+  local commit parent path meta rc found=0 empty_tree commits old_mode new_mode old_sha new_sha status
   git -C "$ROOT" rev-parse --verify -q HEAD >/dev/null 2>&1 || return 0
-  while IFS= read -r line; do
-    case "$line" in
-      "C "*) commit="${line#C }"; continue ;;
-    esac
-    [ -n "$line" ] || continue
-    stats="${line%%$'\t'*}"; path="${line#*$'\t'}"
-    binary=0
-    if [ "$stats" = "-" ] && [ "${path%%$'\t'*}" = "-" ]; then binary=1; fi
-    path="${path#*$'\t'}"
-    if is_excepted "$commit" "$path"; then continue; fi
-    if [ "$binary" -eq 1 ]; then
-      git -C "$ROOT" show "$commit:$path" 2>/dev/null | tr -d '\0' \
-        | "$GITLEAKS_BIN" stdin "${config_args[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 >/dev/null 2>&1
-      rc=("${PIPESTATUS[@]}")
-    else
-      git -C "$ROOT" show -U0 --format= --no-renames --diff-merges=first-parent "$commit" -- "$path" 2>/dev/null \
-        | "$GITLEAKS_BIN" stdin "${config_args[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 >/dev/null 2>&1
-      rc=("${PIPESTATUS[@]}")
-    fi
-    [ "${rc[0]}" -eq 0 ] || die "odczyt pliku z commita ${commit:0:7} nie powiódł się"
-    last="${rc[${#rc[@]}-1]}"
-    case "$last" in 0) ;; 42) found=1 ;; *) die "gitleaks (drugi przebieg) zakończył się kodem $last" ;; esac
-  done < <(git -C "$ROOT" -c core.quotepath=off log --diff-merges=first-parent --no-renames --diff-filter=AM --numstat --format='C %H' $scope)
+  empty_tree="$(git -C "$ROOT" hash-object -t tree --stdin </dev/null)" || die "puste drzewo: błąd gita"
+  commits="$(git -C "$ROOT" rev-list $scope)" || die "lista commitów zakresu nie powiodła się"
+  for commit in $commits; do
+    if git -C "$ROOT" rev-parse --verify -q "${commit}^1" >/dev/null 2>&1; then parent="${commit}^1"; else parent="$empty_tree"; fi
+    git -C "$ROOT" diff --raw -z --no-renames --diff-filter=AMT "$parent" "$commit" > "$work_dir/list" \
+      || die "lista plików commitu ${commit:0:7} nie powiodła się"
+    while IFS= read -r -d '' meta && IFS= read -r -d '' path; do
+      read -r old_mode new_mode old_sha new_sha status <<< "${meta#:}"
+      [ "$new_mode" = "160000" ] && continue
+      if is_excepted "$commit" "$path"; then continue; fi
+      git -C "$ROOT" cat-file blob "$new_sha" > "$work_dir/new" || die "odczyt obiektu z commitu ${commit:0:7} nie powiódł się"
+      if [ "$status" = "A" ] || [ -n "$(tr -cd '\0' < "$work_dir/new" | head -c 1)" ]; then
+        tr -d '\0' < "$work_dir/new" > "$work_dir/scan"
+      else
+        git -C "$ROOT" diff -U0 "$old_sha" "$new_sha" > "$work_dir/scan" || die "różnica obiektów z commitu ${commit:0:7} nie powiodła się"
+      fi
+      "$GITLEAKS_BIN" stdin "${config_args[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 < "$work_dir/scan" >/dev/null 2>&1
+      rc=$?
+      case "$rc" in 0) ;; 42) found=1 ;; *) die "gitleaks (drugi przebieg) zakończył się kodem $rc" ;; esac
+    done < "$work_dir/list"
+  done
   return $found
 }
 if [ "$scan_rc" -eq 0 ]; then
   content_pass || scan_rc=42
 fi
 
-control_dir="$(mktemp -d)" || die "brak katalogu tymczasowego"
-trap 'rm -rf "$control_dir"' EXIT
+control_dir="$work_dir/control"; mkdir "$control_dir" || die "brak katalogu tymczasowego"
 # Kontrola ujemna z `gitleaks:allow` w linii: przechodzi tylko wtedy, gdy --ignore-gitleaks-allow naprawdę działa.
 printf 'token = "github_pat_%s" # gitleaks:allow\n' "$(LC_ALL=C tr -dc 'A-Za-z0-9' </dev/urandom | head -c 82)" > "$control_dir/fake.env"
 "$GITLEAKS_BIN" dir "${config_args[@]}" "$control_dir" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 >/dev/null

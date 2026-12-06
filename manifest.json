@@ -132,7 +132,7 @@
       "path": ".github/standard/secret-scan/scan.sh",
       "kind": "exact",
       "critical": true,
-      "sha256": "667c129d891b899202be9901c87fa24932a13314eeea63505663338ce787a296"
+      "sha256": "25263076557a9a401a8e4b4a5368eb0932bdd6d6030ee157e692e66bc2dc4f11"
     },
     {
       "path": ".github/standard/secret-scan/scan_status.js",
