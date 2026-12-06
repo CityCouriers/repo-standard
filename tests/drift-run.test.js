@@ -13,6 +13,12 @@ const { DriftError } = require('../.github/standard/drift/drift_api');
 const h = require('./helpers');
 const f = require('./drift-fake');
 
+// Własny katalog tymczasowy procesu: pliki testów biegną równolegle i inne testy (drift-mutants) tworzą w wspólnym
+// katalogu systemowym własne katalogi standard-drift-*, co zaburzało licznik tmpLeft (wyścig, zgłoszenie w PR).
+const privateTmp = fs.mkdtempSync(require('node:path').join(os.tmpdir(), 'drift-run-test-'));
+for (const name of ['TMPDIR', 'TMP', 'TEMP']) process.env[name] = privateTmp;
+test.after(() => fs.rmSync(privateTmp, { recursive: true, force: true }));
+
 const P = params.PARAMS_PATH;
 const HASH = String.fromCharCode(35);
 const ISSUE5 = `o/r${HASH}5`;
