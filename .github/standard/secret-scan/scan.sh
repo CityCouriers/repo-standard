@@ -127,10 +127,10 @@ make_ignore() {
 # nie są cytowane), dla każdego commitu zakresu względem pierwszego rodzica (korzeń: puste drzewo). Rodzaje zmian A, M i T
 # (zmiana typu: zwykły plik na dowiązanie i odwrotnie). Treść bierzemy po identyfikatorach obiektów, nie po ścieżce:
 # nazwa pliku nie może zmienić znaczenia (wzorzec pathspec `:(top)x.svg`), a atrybuty z PR (np. `-diff`) nie ukryją zmiany.
-# Plik nowy albo z bajtami NUL idzie w całości (po usunięciu NUL), plik tekstowy zmieniony jako różnica obiektów (`-U0`).
+# Skanowana jest cała treść obiektu (po usunięciu NUL); w pliku tekstowym zmienionym liczą się trafienia obejmujące dodaną linię.
 # Moduły podrzędne (tryb 160000) nie mają treści do skanu. Każde niepowodzenie gita to kod 2.
 content_pass() {
-  local commit parent path meta rc found=0 empty_tree commits old_mode new_mode old_sha new_sha status has_nul ignore_second
+  local commit parent path meta rc found=0 empty_tree commits old_mode new_mode old_sha new_sha status has_nul ignore_second filter_added report_args verdict
   git -C "$ROOT" rev-parse --verify -q HEAD >/dev/null 2>&1 || return 0
   empty_tree="$(git -C "$ROOT" hash-object -t tree --stdin </dev/null)" || die "puste drzewo: błąd gita"
   commits="$(git -C "$ROOT" rev-list $scope)" || die "lista commitów zakresu nie powiodła się"
@@ -147,21 +147,39 @@ content_pass() {
       tr -d '\0' < "$work_dir/new" > "$work_dir/nonul" || die "usunięcie NUL z obiektu commitu ${commit:0:7} nie powiodło się"
       cmp -s "$work_dir/new" "$work_dir/nonul"
       case "$?" in 0) has_nul=0 ;; 1) has_nul=1 ;; *) die "porównanie obiektu commitu ${commit:0:7} nie powiodło się" ;; esac
-      if [ "$status" = "A" ] || [ "$has_nul" -eq 1 ]; then
-        cp "$work_dir/nonul" "$work_dir/scan" || die "kopia obiektu commitu ${commit:0:7} nie powiodła się"
-      else
-        # Plik tekstowy zmieniony: tylko dodane linie, każda na swoim numerze (reszta pusta), żeby numery zgadzały się z plikiem.
+      # Skanowana jest zawsze CAŁA treść obiektu (bez NUL), żeby reguły wielolinijkowe (klucz prywatny: BEGIN i END) widziały
+      # komplet linii także wtedy, gdy zmieniła się tylko część. Dla pliku zmienionego (nie nowego i bez NUL) liczy się tylko
+      # trafienie, którego zakres linii obejmuje dodaną linię (lista `added` z różnicy obiektów): stary sekret w niezmienionych
+      # liniach nie daje trafienia.
+      cp "$work_dir/nonul" "$work_dir/scan" || die "kopia obiektu commitu ${commit:0:7} nie powiodła się"
+      filter_added=0
+      if [ "$status" != "A" ] && [ "$has_nul" -eq 0 ]; then
+        filter_added=1
         git -C "$ROOT" diff --text -U0 "$old_sha" "$new_sha" > "$work_dir/diff" || die "różnica obiektów z commitu ${commit:0:7} nie powiodła się"
-        LC_ALL=C awk '/^@@ / { split($3, a, ","); line = substr(a[1], 2) + 0; inhunk = 1; next }
-          inhunk && /^\+/ { while (n < line - 1) { print ""; n++ } print substr($0, 2); n++; line++ }' "$work_dir/diff" > "$work_dir/scan" \
-          || die "przygotowanie różnicy z commitu ${commit:0:7} nie powiodło się"
+        LC_ALL=C awk '/^@@ / { split($3, a, ","); line = substr(a[1], 2) + 0; inhunk = 1; next } inhunk && /^\+/ { print line; line++ }' \
+          "$work_dir/diff" > "$work_dir/added" || die "lista dodanych linii commitu ${commit:0:7} nie powiodła się"
       fi
       make_ignore "$commit" "$path"
       ignore_second=()
       [ -s "$work_dir/ign" ] && ignore_second=(--gitleaks-ignore-path "$work_dir/ign")
-      "$GITLEAKS_BIN" stdin "${config_args[@]}" "${ignore_second[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 < "$work_dir/scan" >/dev/null 2>&1
+      report_args=()
+      if [ "$filter_added" -eq 1 ]; then rm -f "$work_dir/rep.json"; report_args=(--report-format json --report-path "$work_dir/rep.json"); fi
+      "$GITLEAKS_BIN" stdin "${config_args[@]}" "${ignore_second[@]}" "${report_args[@]}" --ignore-gitleaks-allow --redact --no-banner --exit-code 42 < "$work_dir/scan" >/dev/null 2>&1
       rc=$?
-      case "$rc" in 0) ;; 42) found=1 ;; *) die "gitleaks (drugi przebieg) zakończył się kodem $rc" ;; esac
+      case "$rc" in
+        0) ;;
+        42)
+          if [ "$filter_added" -eq 0 ]; then
+            found=1
+          else
+            # Raport bez żadnego trafienia przy kodzie 42 to błąd (wynik NONE), nigdy „czysto".
+            verdict="$(LC_ALL=C awk 'FILENAME == ARGV[1] { ad[$1] = 1; next }
+              /"StartLine":/ { s = $2 + 0 } /"EndLine":/ { e = $2 + 0; n++; for (i = s; i <= e; i++) if (i in ad) hit = 1 }
+              END { print (hit ? "HIT" : (n > 0 ? "CLEAN" : "NONE")) }' "$work_dir/added" "$work_dir/rep.json")" || die "odczyt raportu gitleaksa nie powiódł się"
+            case "$verdict" in HIT) found=1 ;; CLEAN) ;; *) die "raport gitleaksa (drugi przebieg) bez trafień mimo kodu 42" ;; esac
+          fi ;;
+        *) die "gitleaks (drugi przebieg) zakończył się kodem $rc" ;;
+      esac
     done < "$work_dir/list"
   done
   return $found

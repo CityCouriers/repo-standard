@@ -524,6 +524,27 @@ test('obejście: ZMIENIONY istniejący plik z bajtami NUL (UTF-16, dane) z dopis
   }
 });
 
+test('obejście: klucz prywatny wstawiony w zmieniony plik tekstowy, gdy linie BEGIN i END się nie zmieniły, jest wykryty; stary klucz w niezmienionych liniach nie', (t) => {
+  if (needReal(t)) return;
+  const r = repo();
+  try {
+    const body = () => crypto.randomBytes(150).toString('base64').replace(/\n/g, '').match(/.{1,64}/g).join('\n');
+    const pem = (middle) => `-----BEGIN PRIVATE KEY-----\n${middle}\n-----END PRIVATE KEY-----\n`;
+    r.commit('placeholder klucza', { 'klucz.pem': pem('PLACEHOLDER'), 'stary.pem': pem(body()) });
+    r.base = r.git('rev-parse', 'HEAD');
+    const dirty = r.pr(90, (commit) => commit('podmiana ciała klucza', { 'klucz.pem': pem(body()) }));
+    const res = scanPr(r, 90, dirty);
+    assert.equal(res.code, 1, res.err + res.out);
+    const dirtyNew = r.pr(91, (commit) => commit('nowy klucz', { 'nowy.pem': pem(body()) }));
+    assert.equal(scanPr(r, 91, dirtyNew).code, 1, 'ten sam klucz jako plik nowy');
+    const stale = r.pr(92, (commit) => commit('zmiana obok starego klucza', { 'stary.pem': `${fs.readFileSync(path.join(r.work, 'stary.pem'), 'utf8')}inna linia\n` }));
+    const ok = scanPr(r, 92, stale);
+    assert.equal(ok.code, 0, ok.err + ok.out);
+  } finally {
+    r.cleanup();
+  }
+});
+
 test('odcisk z .gitleaksignore wycisza w drugim przebiegu tylko to jedno trafienie (reguła i linia), nie cały plik', (t) => {
   if (needReal(t)) return;
   const r = repo();
