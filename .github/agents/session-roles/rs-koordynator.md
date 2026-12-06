@@ -48,8 +48,8 @@ Stan zapisujesz przy każdym ważnym kroku i przed restartem (schemat: `README.m
 
 1. Sesja nie prowadzi długiego biegu (testy, pomiar mutacyjny, audyt); jeśli prowadzi, czekasz na koniec.
 2. Sesja zapisuje stan i odpowiada „stan zapisany, brak biegów w toku”.
-3. Sprawdzasz `updated_at` i licznik kompresji; czyścisz sesję.
-4. Wyczyszczonej sesji przekazujesz kartę i stan według mechanizmu lokalnego; rolę wskazujesz Ty, bo sama obecność sesji nie mówi, do której roli należy.
+3. Sprawdzasz `updated_at` i licznik kompresji. Przygotowujesz stan i prompt dla wyczyszczonej sesji (plik, pełna ścieżka) i prosisz o wyczyszczenie uprawnionego inicjatora tej sesji (ten, kto ją uruchomił: właściciel albo sesja, która ją wystartowała); mechanizm odmawia czyszczenia sesji uruchomionej przez innego inicjatora i tej odmowy nie obchodzisz.
+4. Po wyczyszczeniu potwierdzasz wiązanie sesji z rolą i stan; rolę wskazujesz Ty, bo sama obecność sesji nie mówi, do której roli należy. Dopiero wtedy przekazujesz kartę i stan według mechanizmu lokalnego.
 5. Sesja opisuje stan i najbliższy krok; działania wobec innych sesji dopiero po potwierdzeniu w GitHubie.
 
 ### Twój własny reset

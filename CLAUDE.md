@@ -14,7 +14,7 @@ Sesja wykonawcza (jedno zgłoszenie, własna kopia robocza) startuje za słowem 
 
 ## Granice i bramki
 
-- Audyt strony przeciwnej na każdym nowym HEAD PR; linie `/audit-*` wpisuje wyłącznie GPT albo właściciel, etykiet `audit:*` nie ustawiasz ręcznie (`README.md`, sekcja „Bramka audytu zgłoszeń”).
+- Audyt strony przeciwnej na każdym nowym HEAD PR (jedyny wyjątek: po samym wciągnięciu `main`, na warunkach z karty `.github/agents/session-roles/rs-kolejka-pr.md`); linie `/audit-*` wpisuje wyłącznie GPT albo właściciel, etykiet `audit:*` nie ustawiasz ręcznie (`README.md`, sekcja „Bramka audytu zgłoszeń”).
 - PR otwierasz jako Draft; pierwsza linia opisu `Fixes #n` albo `Refs #n` (`README.md`, sekcja „Szablon PR i powiązanie PR ze zgłoszeniem”, szablon `.github/PULL_REQUEST_TEMPLATE.md`).
 - Ready i scalanie: wyłącznie kolejka PR. Zmiana plików bramek wymaga jawnej akceptacji w werdykcie.
 - Testy: `node --test "tests/*.test.js"`; skan prywatności: `bash scripts/ci/privacy-scan.sh`.

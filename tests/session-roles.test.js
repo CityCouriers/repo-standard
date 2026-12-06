@@ -341,3 +341,35 @@ test('checkRoot: dowiązanie symboliczne w katalogu kart nie jest zwykłym pliki
   assert.ok(has(found, `${c.CARDS_DIR}/rs-kolejka-pr.md: w katalogu kart dozwolone są wyłącznie pliki`));
   assert.ok(has(found, `${c.CARDS_DIR}/rs-kolejka-pr.md: brak karty roli`));
 });
+
+const realCard = (name) => fs.readFileSync(path.join(h.REPO_ROOT, ...c.CARDS_DIR.split('/'), `${name}.md`), 'utf8');
+
+test('karta kolejki PR: wyjątek od audytu nowego HEAD ma jednoznaczny kontrakt i odmowę przy niepewności', () => {
+  const text = realCard('rs-kolejka-pr');
+  assert.match(text, /Domyślnie nowy HEAD wymaga nowego audytu/);
+  assert.match(text, /git rev-list --no-merges A\.\.B \^origin\/main/);
+  assert.match(text, /git diff \$\(git merge-base origin\/main X\) X/);
+  assert.match(text, /bajt w bajt/);
+  assert.match(text, /patch-id.*pomija białe znaki/);
+  assert.match(text, /Przy jakiejkolwiek niepewności .* wyjątku nie stosujesz: PR wraca do Draft i dostaje nowy audyt/);
+});
+
+test('karta kolejki PR: polecenie koordynatora nie zastępuje sprawdzenia HEAD, CI i audytu, także po restarcie', () => {
+  const text = realCard('rs-kolejka-pr');
+  assert.match(text, /Nie scalasz na samo polecenie koordynatora: polecenie nie zastępuje sprawdzenia aktualnego HEAD, CI i audytu/);
+  assert.match(c.sectionBody(text, 'Po wstrzyknięciu karty'), /polecenie koordynatora nie jest alternatywą wobec sprawdzenia aktualnego HEAD, CI i audytu, te warunki obowiązują także po restarcie/);
+  assert.doesNotMatch(text, /albo nie dostaniesz polecenia/);
+});
+
+test('karta koordynatora: czyści uprawniony inicjator, koordynator przygotowuje stan i potwierdza wiązanie', () => {
+  const restart = c.sectionBody(realCard('rs-koordynator'), 'Stan i restart');
+  assert.match(restart, /prosisz o wyczyszczenie uprawnionego inicjatora tej sesji/);
+  assert.match(restart, /mechanizm odmawia czyszczenia sesji uruchomionej przez innego inicjatora i tej odmowy nie obchodzisz/);
+  assert.match(restart, /Po wyczyszczeniu potwierdzasz wiązanie sesji z rolą i stan/);
+  assert.doesNotMatch(restart, /; czyścisz sesję\./);
+});
+
+test('CLAUDE.md: audyt na każdym nowym HEAD z jednym wyjątkiem odsyłającym do karty kolejki PR', () => {
+  const text = fs.readFileSync(path.join(h.REPO_ROOT, 'CLAUDE.md'), 'utf8');
+  assert.match(text, /na każdym nowym HEAD PR \(jedyny wyjątek: po samym wciągnięciu `main`, na warunkach z karty `\.github\/agents\/session-roles\/rs-kolejka-pr\.md`\)/);
+});
