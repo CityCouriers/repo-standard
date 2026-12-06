@@ -120,6 +120,9 @@ function context(env, deps) {
   const baseSha = status.validSha(env.GITHUB_SHA, 'GITHUB_SHA');
   return {
     repo,
+    // Tryb self: rozpoznanie wyłącznie z GITHUB_REPOSITORY (ustawia Actions) i stałej z kodu domyślnej gałęzi; nigdy z
+    // pliku parametrów, pinu ani danych HEAD PR.
+    self: repo === sync.STANDARD_REPO,
     baseTag: short(baseSha),
     env,
     api: deps.api || makeApi(),
@@ -142,11 +145,17 @@ function workspaceParams(ctx) {
 
 const short = (sha) => String(sha).slice(0, 7);
 
+// Repozytorium wzorca nie konsumuje własnego wydania (pin zastępczy zostaje na stałe), więc kontrola konsumenta nie
+// ma tu zastosowania. Własne pliki pilnuje `check --self` w CI.
+const SELF_NOTE = 'repozytorium wzorca: kontrola rozjazdu konsumenta nie dotyczy (N/A); własne pliki pilnuje check --self';
+const SELF_DESCRIPTION = 'repozytorium wzorca: kontrola rozjazdu konsumenta nie dotyczy (N/A)';
+
 
 // ---------------------------------------------------------------- kontrola PR
 
 /** Wynik kontroli PR: { state, description, lines, code }. Błąd działania to wyjątek niezłapany tutaj. */
 async function evaluatePr(ctx, number, headSha) {
+  if (ctx.self) return { state: 'success', description: SELF_DESCRIPTION, lines: [SELF_NOTE], code: 0 };
   const base = workspaceParams(ctx);
   const baseManifest = await sync.fetchManifest(ctx.syncDeps.endpoints, sync.STANDARD_REPO, base.standard.sha, ctx.syncDeps.fetch);
   const baseTag = ctx.baseTag;
@@ -199,7 +208,7 @@ async function processPr(ctx, number, announce) {
   const head = status.readPrHead(ctx.api, ctx.repo, number);
   const { result, written, current, stale } = await status.guardedResult(ctx.api, ctx.repo, number, head, core.CONTEXT,
     () => evaluatePr(ctx, number, head),
-    { announce: announce ? `kontrola w toku (baza ${ctx.baseTag})` : null, isCurrent: () => baseIsCurrent(ctx) });
+    { announce: announce ? `kontrola w toku (baza ${ctx.baseTag})` : null, isCurrent: ctx.self ? null : () => baseIsCurrent(ctx) });
   if (stale) {
     report(`standard-drift PR ${number}`, [`baza przesunęła się w trakcie biegu (${ctx.baseTag}): wynik nie zapisany, status zostaje pending do przeliczenia po zmianie bazy`], ctx.env);
   } else if (!written) {
@@ -224,8 +233,9 @@ async function runPr(ctx) {
 
 // ---------------------------------------------------------------- kontrola gałęzi
 
-/** Kontrola drzewa roboczego: { findings, notes, version } (zaufane: domyślna gałąź). */
+/** Kontrola drzewa roboczego: { findings, notes, version } (zaufane: domyślna gałąź); w trybie self tylko { notes, version, self }. */
 async function evaluateTree(ctx) {
+  if (ctx.self) return { notes: [SELF_NOTE], version: 'repozytorium wzorca', self: true };
   const own = workspaceParams(ctx);
   const result = await sync.evaluateConsumer(ctx.workspace, own, own.standard, { verify: true, env: ctx.env }, ctx.syncDeps);
   return { findings: result.findings, notes: result.notes, version: own.standard.version, strict: own.drift.strict };
@@ -233,6 +243,10 @@ async function evaluateTree(ctx) {
 
 async function runCheck(ctx) {
   const tree = await evaluateTree(ctx);
+  if (tree.self) {
+    report(`standard-drift (${tree.version}): N/A`, tree.notes, ctx.env);
+    return 0;
+  }
   report(`standard-drift (${tree.version}): ${tree.findings.length ? 'rozjazd' : 'zgodne'}`, [...tree.findings, ...tree.notes, ...(tree.findings.length ? [] : ['pliki zgodne z manifestem'])], ctx.env);
   return tree.findings.length ? 1 : 0;
 }
@@ -248,11 +262,13 @@ async function runPush(ctx) {
     report('standard-drift push', [`gałąź ${ctx.env.GITHUB_REF_NAME} nie jest domyślną (${info.default_branch}): poza zakresem`], ctx.env);
     return 0;
   }
-  const own = workspaceParams(ctx);
+  const own = ctx.self ? null : workspaceParams(ctx);
   const baseTag = ctx.baseTag;
   let code = 0;
   const lines = [];
-  if (own.drift.strict) {
+  if (ctx.self) {
+    lines.push('repozytorium wzorca: reconciler nie przelicza statusów (kontrola PR to N/A)');
+  } else if (own.drift.strict) {
     lines.push('drift.strict=true: aktualność PR wymusza ruleset, reconciler nie przelicza statusów');
   } else {
     const outcome = await status.reconcileOpenPrs(ctx.api, ctx.repo, info.default_branch, core.CONTEXT,
@@ -271,6 +287,11 @@ async function runPush(ctx) {
 
 async function runIssue(ctx) {
   const tree = await evaluateTree(ctx);
+  if (tree.self) {
+    // Żadna kontrola nie biegnie, więc zgłoszenia rozjazdu nie są ani zakładane, ani zamykane („Rozjazd ustał" byłoby nieprawdą).
+    report('standard-drift zgłoszenie: N/A', tree.notes, ctx.env);
+    return 0;
+  }
   const open = core.ownIssues(ctx.api.getAll(`repos/${ctx.repo}/issues?state=open&labels=${core.LABELS.map(encodeURIComponent).join(',')}&per_page=100`));
   const plan = core.planIssue(open, tree.findings.length ? { repo: ctx.repo, version: tree.version, findings: tree.findings } : null);
   const lines = [];

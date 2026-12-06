@@ -19,7 +19,7 @@ Repozytorium wzorca nie konsumuje własnego wydania. W `.github/repo-standard.js
 3. Workflow `standard-drift.yml` (też kopiowany) biegnie w soboty, przy każdym PR do domyślnej gałęzi (bez filtra ścieżek), po `push` na domyślną gałąź i ręcznie. Porównuje pliki z manifestem wersji z pliku parametrów i sprawdza odstępstwa (sekcja „Odstępstwa”). Przy PR i przy uruchomieniu ręcznym jest czerwony przy rozjeździe; w sobotę zakłada albo aktualizuje jedno zgłoszenie „Rozjazd wzorca” z etykietami poza zakresem bramki audytu (`P3`, `T1`, `area:process`).
 4. Aktualizacja to zwykły PR w repozytorium-konsumencie, z jego własnym audytem i CI. Kontrola nie zapisuje do plików repozytorium: token `GITHUB_TOKEN` nie ma uprawnienia do zmiany plików w `.github/workflows` ([lista uprawnień](https://docs.github.com/en/actions/reference/workflows-and-actions/workflow-syntax#permissions)), więc automatyczna synchronizacja wymagałaby dodatkowego sekretu, którego świadomie nie wprowadzamy.
 
-Przepływy wielokrotnego użytku (`workflow_call`) i, o ile plan organizacji pozwala, reguła organizacji „Require workflows” są opcjami na kolejne wersje, po pilocie.
+`repo-standard` jest wzorcem kopiowanym do repozytoriów, nie wspólnym workflow ani bramką organizacji. Przepływy wielokrotnego użytku (`workflow_call`) i reguła organizacji „Require workflows” nie są planowane (decyzja właściciela z 2026-11-11).
 
 ## Elementy wzorca (zakres `v1.0.0`)
 
@@ -360,6 +360,7 @@ Poziom workflow ma `permissions: {}`, brak sekretów, wszystkie wartości ze zda
 - Wczesne wyjście: PR, który nie zmienia (ani nie przenosi) pliku z manifestu ani niczego w `.github/`, dostaje `success` bez pobierania plików. Lista plików PR obcięta przez API (3000) liczy się jak dotknięcie.
 - Zaufany pin (`standard.version`, `standard.sha`) pochodzi z pliku parametrów domyślnej gałęzi. Pin z HEAD PR obowiązuje tylko wtedy, gdy wersja jest tagiem wydania w tym repozytorium, a SHA jest commitem tego tagu; wtedy wynik zawiera notatkę o zmianie wersji. Zgodę na samą zmianę wzorca wydaje werdykt audytu z linią `Wzorzec: <wersja> <pełny SHA>` (sekcja „Zaufanie do kodu bramek”). Pin nieuznany to rozjazd i sprawdzenie względem pinu bazy.
 - PR do gałęzi innej niż domyślna jest poza zakresem i nie dostaje statusu.
+- Repozytorium wzorca (tryb self): samo nie konsumuje własnego wydania, więc zostaje przy pinie zastępczym `v0.0.0` także po pierwszym wydaniu, a kontrola konsumenta nie ma tu zastosowania. Wszystkie cztery polecenia (`pr`, `push`, `check`, `issue`) kończą się wtedy jawnym N/A, kodem 0 i bez żadnego żądania do `raw`; `pr` zapisuje `success` z opisem N/A, `push` nie przelicza statusów otwartych PR, `issue` nie zakłada ani nie zamyka zgłoszeń rozjazdu, a wynik `pr` nie zależy od przesunięcia bazy. Tryb rozpoznaje wyłącznie `GITHUB_REPOSITORY` (ustawia Actions) porównane ze stałą z kodu domyślnej gałęzi (dokładna nazwa `CityCouriers/repo-standard`), nigdy plik parametrów, pin ani dane HEAD PR. W każdym innym repozytorium pin zerowy albo nieistniejący pozostaje błędem (kod 2). N/A nie zastępuje kontroli własnych plików: `check --self` w CI zostaje.
 
 ### Zmiana domyślnej gałęzi (reconciler) i granica gwarancji
 
