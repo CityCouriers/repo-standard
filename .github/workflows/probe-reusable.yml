@@ -1,0 +1,33 @@
+# PROBNE (eksperyment dystrybucji, zgloszenie #60): syntetyczny reusable workflow. Nie uzywac.
+# Brak manifest.json w tym commicie: `apply --version` dla tagow probnych nie ma dzialac.
+name: Probe reusable (PROBNE, nie uzywac)
+
+on:
+  workflow_call:
+    inputs:
+      head_sha:
+        description: SHA HEAD PR, na ktory zapisac status (puste = bez zapisu)
+        type: string
+        default: ''
+
+permissions: {}
+
+jobs:
+  probe:
+    name: probe
+    runs-on: ubuntu-24.04
+    timeout-minutes: 5
+    permissions:
+      statuses: write
+    env:
+      PROBE_VERSION: v0.0.1
+      HEAD_SHA: ${{ inputs.head_sha }}
+      REPO: ${{ github.repository }}
+      GH_TOKEN: ${{ github.token }}
+    steps:
+      - name: Report
+        run: |
+          echo "probe-reusable $PROBE_VERSION event=${{ github.event_name }} caller=$REPO"
+          if [ -n "$HEAD_SHA" ]; then
+            gh api "repos/$REPO/statuses/$HEAD_SHA" -f state=success -f context="probe-reusable" -f description="$PROBE_VERSION"
+          fi
