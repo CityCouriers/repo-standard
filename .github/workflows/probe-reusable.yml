@@ -20,7 +20,7 @@ jobs:
     permissions:
       statuses: write
     env:
-      PROBE_VERSION: v0.0.1
+      PROBE_VERSION: v0.0.2
       HEAD_SHA: ${{ inputs.head_sha }}
       REPO: ${{ github.repository }}
       GH_TOKEN: ${{ github.token }}
