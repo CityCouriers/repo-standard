@@ -376,7 +376,7 @@ Co sobotę job `drift-issue` utrzymuje jedno zgłoszenie. Własne zgłoszenie to
 
 - Nie ostrzega o odstępstwach wygasających w ciągu 14 dni ani nie podaje, że jest nowsze wydanie (zależy od procesu wydań); obie pozycje są odłożone do rozstrzygnięcia przed zamknięciem zgłoszenia dystrybucji.
 - Nie jest wymaganą kontrolą u żadnego konsumenta, dopóki pilot na prawdziwym zestawie reguł gałęzi nie da GO, i to jest osobna operacja właściciela. Pilot sprawdza m.in. przypisanie statusu do HEAD PR, próbę scalenia w oknie reconcilera i PR z forka (czytanie plików HEAD forka przez API bazy), czego testy na atrapie API nie dowodzą.
-- Repozytorium publiczne: dokumentacja GitHuba opisuje politykę dla `pull_request_target` w repozytoriach publicznych (stan na 2026-11-24: tryb oceny, egzekwowanie od 2026-12-02, [dokumentacja](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)). Przed adopcją w repozytorium publicznym sprawdź jej wpływ.
+- Repozytorium publiczne: GitHub domyślnie blokuje tam `pull_request_target`, więc ten workflow potrzebuje polityki Actions (sekcja „Skan sekretów”, część „Repozytoria publiczne”).
 - Wymaga `gh` na runnerze (jest na `ubuntu-24.04`) i tokenu `github.token` z uprawnieniami z tabeli.
 
 ### Granice zaufania (świadome decyzje projektowe)
@@ -456,7 +456,11 @@ Bieg tygodniowy `--all` (sobota) działa, dopóki repozytorium ma aktywność: h
 
 ### Repozytoria publiczne
 
-Dokumentacja GitHuba opisuje politykę zdarzeń dla `pull_request_target` w repozytoriach publicznych (stan na 2026-11-24: tryb oceny, egzekwowanie od 2026-12-02, [dokumentacja](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target)). Przed adopcją w repozytorium publicznym sprawdź jej wpływ na ten workflow.
+GitHub domyślnie blokuje zdarzenie `pull_request_target` w repozytoriach publicznych, o ile nie dopuszcza go polityka Actions; blokada jest egzekwowana od 2026-12-02 ([dokumentacja](https://docs.github.com/en/actions/reference/security/securely-using-pull_request_target#default-policy-for-pull_request_target), [ogłoszenie](https://github.blog/changelog/2026-12-02-github-actions-will-block-pull-request-target-by-default-in-affected-public-repo/)). Repozytoriów prywatnych i wewnętrznych ta domyślna blokada nie dotyczy. Dotyczy to `secret-scan.yml` i `standard-drift.yml`. W tym repozytorium przed utworzeniem polityki przebiegi `standard-drift.yml` dla PR kończyły się `startup_failure`: bez joba i bez statusu na HEAD (zgłoszenie #47).
+
+To repozytorium ma własną, aktywną politykę zawężoną do plików `.github/workflows/standard-drift.yml` i `.github/workflows/secret-scan.yml`, z dozwolonymi zdarzeniami `pull_request_target`, `push`, `schedule` i `workflow_dispatch` (Settings, Actions, Policies; odczyt przez [REST](https://docs.github.com/en/rest/actions/policies): lista `GET repos/{owner}/{repo}/actions/policies`, a pliki i zdarzenia dopiero `GET repos/{owner}/{repo}/actions/policies/{policy_id}`). Reguła zdarzeń to [lista dozwolonych](https://docs.github.com/en/actions/concepts/about-actions-policies), więc musi wymieniać wszystkie zdarzenia obu plików, nie tylko `pull_request_target`.
+
+Publiczne repozytorium, które przejmuje te workflow, potrzebuje własnej polityki (w repozytorium, organizacji albo enterprise). Polityka jest ustawieniem, nie plikiem: nie przychodzi razem z kopią wzorca, a jej utworzenie to osobna operacja właściciela.
 
 ### Kolejność adopcji (konsument; jeden PR nie wystarcza)
 
