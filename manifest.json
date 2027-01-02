@@ -78,7 +78,7 @@
       "path": ".github/workflows/issue-audit.yml",
       "kind": "exact",
       "critical": true,
-      "sha256": "ed414ecf6b707f79175e48a070ea3fd9545065ff38b067d6ebb0bcecbb5c5b77"
+      "sha256": "949a70a270637ddc80d4ccbcaf8513808425231386addfa0c827cdc976308ec0"
     },
     {
       "path": ".github/standard/labels/labels-core.json",
@@ -96,7 +96,7 @@
       "path": ".github/workflows/labels-sync.yml",
       "kind": "exact",
       "critical": true,
-      "sha256": "9d7d0b917ca8d27f8948bf635e4a859677722859ff3784e8b19dc0f01353ea58"
+      "sha256": "e314e5f7599bc895f40364a704c56b05098b40039b513f7451e9cf8b38c3601e"
     },
     {
       "path": ".github/standard/drift/commit_status.js",
@@ -126,7 +126,7 @@
       "path": ".github/workflows/standard-drift.yml",
       "kind": "exact",
       "critical": true,
-      "sha256": "931e8d3bb90f205eae51b549df8b70358685fa0f50c7cdc0b2874dc6ff2fa028"
+      "sha256": "e483d8253d0bd01d2aac35b55645ab22776a85c9c563ded6dc41c82cf53047bb"
     },
     {
       "path": ".github/standard/secret-scan/scan.sh",
@@ -150,7 +150,7 @@
       "path": ".github/workflows/secret-scan.yml",
       "kind": "exact",
       "critical": true,
-      "sha256": "a54e4739c6b195346ff8a0cd8d3156462a8875e1ac746f1b310b851d644ed2e5"
+      "sha256": "636a56d1d00bb9731b2b0287e12e850d6751232493bc173b766e31b31b0a6149"
     },
     {
       "path": ".github/repo-standard.json",
